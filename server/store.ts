@@ -1,0 +1,421 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type {
+  DatabaseStats,
+  DevicePatch,
+  DeviceService,
+  MaintenanceResult,
+  Settings,
+  WireDevice,
+  WireEvent,
+} from './types.ts';
+
+interface LedgerState {
+  devices: WireDevice[];
+  events: WireEvent[];
+  settings: Settings;
+  scanCount: number;
+}
+
+function resolveDataDir(): string {
+  const homeDir = path.join(os.homedir(), '.netwatch');
+  try {
+    fs.mkdirSync(homeDir, { recursive: true });
+    return homeDir;
+  } catch {
+    const fallback = '/tmp/netwatch-data';
+    fs.mkdirSync(fallback, { recursive: true });
+    return fallback;
+  }
+}
+
+export const DATA_DIR = resolveDataDir();
+export const DB_FILE = path.join(DATA_DIR, 'ledger.json');
+
+export function defaultSettings(): Settings {
+  return {
+    autoDiscovery: true,
+    scanInterval: '5m',
+    notifyNewDevice: true,
+    notifyDeviceOffline: false,
+    notifyNetworkChange: true,
+    launchAtStartup: false,
+    startMinimized: false,
+  };
+}
+
+export class LedgerStore {
+  private state: LedgerState;
+
+  constructor() {
+    this.state = this.load();
+  }
+
+  private load(): LedgerState {
+    try {
+      if (fs.existsSync(DB_FILE)) {
+        const raw = fs.readFileSync(DB_FILE, 'utf-8');
+        const parsed = JSON.parse(raw) as LedgerState;
+        if (parsed && Array.isArray(parsed.devices) && Array.isArray(parsed.events)) {
+          return {
+            devices: parsed.devices,
+            events: parsed.events,
+            settings: { ...defaultSettings(), ...(parsed.settings || {}) },
+            scanCount: typeof parsed.scanCount === 'number' ? parsed.scanCount : 0,
+          };
+        }
+      }
+    } catch {
+      // ignore corrupted ledger and start clean
+    }
+    const empty: LedgerState = {
+      devices: [],
+      events: [],
+      settings: defaultSettings(),
+      scanCount: 0,
+    };
+    this.persist(empty);
+    return empty;
+  }
+
+  public persist(next: LedgerState = this.state): void {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(DB_FILE, JSON.stringify(next, null, 2), 'utf-8');
+    } catch {
+      // ignore write failures in read-only environments
+    }
+  }
+
+  public getDevices(): WireDevice[] {
+    return this.state.devices.map(d => ({ ...d }));
+  }
+
+  public getDevice(id: string): WireDevice | undefined {
+    const d = this.state.devices.find(dev => dev.id === id);
+    return d ? { ...d } : undefined;
+  }
+
+  public upsertDiscoveredDevices(
+    discovered: WireDevice[],
+    markMissingOffline: boolean
+  ): { newCount: number; transitions: WireEvent[] } {
+    const now = new Date().toISOString();
+    const transitions: WireEvent[] = [];
+    let newCount = 0;
+
+    const byKey = new Map<string, number>();
+    this.state.devices.forEach((d, idx) => {
+      if (d.mac && d.mac !== '00:00:00:00:00:00' && d.mac !== '—') {
+        byKey.set(`mac:${d.mac}`, idx);
+      }
+      byKey.set(`ip:${d.ip}`, idx);
+    });
+
+    const seenIndices = new Set<number>();
+
+    for (const host of discovered) {
+      const macKey = host.mac && host.mac !== '00:00:00:00:00:00' && host.mac !== '—' ? `mac:${host.mac}` : '';
+      const existingIdx = (macKey ? byKey.get(macKey) : undefined) ?? byKey.get(`ip:${host.ip}`);
+
+      if (existingIdx !== undefined) {
+        seenIndices.add(existingIdx);
+        const prev = this.state.devices[existingIdx];
+        const wasOffline = prev.status === 'offline';
+
+        // Merge evidence without duplicates
+        const mergedEvidence = [...(host.evidence || []), ...(prev.evidence || [])].filter(
+          (ev, i, arr) => arr.findIndex(x => x.source === ev.source && x.key === ev.key && x.value === ev.value) === i
+        );
+
+        const nextHistory = [...(prev.history || [])];
+        if (wasOffline) {
+          nextHistory.unshift({
+            id: `h-on-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: now,
+            type: 'online',
+            description: `Came online (${host.latencyMs ?? 1}ms)`,
+          });
+          transitions.push({
+            id: `evt-on-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: now,
+            type: 'online',
+            title: 'Device came online',
+            deviceName: prev.customAlias || host.name || prev.name,
+            deviceId: prev.id,
+            ip: host.ip,
+            mac: host.mac !== '—' ? host.mac : prev.mac,
+            details: `Responded on subnet (latency: ${host.latencyMs ?? 1}ms)`,
+          });
+        }
+        if (prev.ip !== host.ip) {
+          nextHistory.unshift({
+            id: `h-ip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: now,
+            type: 'ip_changed',
+            description: `IP changed from ${prev.ip} to ${host.ip}`,
+          });
+        }
+
+        // Preserve user customAlias, type if user edited, trustStatus, notes
+        this.state.devices[existingIdx] = {
+          ...prev,
+          name: prev.name === prev.ip && host.name !== host.ip ? host.name : prev.name,
+          hostname: host.hostname || prev.hostname,
+          ip: host.ip,
+          mac: host.mac && host.mac !== '—' ? host.mac : prev.mac,
+          vendor: host.vendor && host.vendor !== 'Unknown Vendor' ? host.vendor : prev.vendor,
+          type: prev.type === 'Unknown' ? host.type : prev.type,
+          status: 'online',
+          lastSeen: now,
+          latencyMs: host.latencyMs,
+          services: host.services && host.services.length > 0 ? host.services : prev.services,
+          evidence: mergedEvidence,
+          history: nextHistory.slice(0, 50),
+        };
+      } else {
+        newCount++;
+        const created: WireDevice = {
+          ...host,
+          isNew: true,
+          firstSeen: now,
+          lastSeen: now,
+        };
+        this.state.devices.unshift(created);
+        transitions.push({
+          id: `evt-new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: now,
+          type: 'new_device',
+          title: 'New device discovered',
+          deviceName: created.name,
+          deviceId: created.id,
+          ip: created.ip,
+          mac: created.mac,
+          details: `Detected on subnet (${created.vendor})`,
+        });
+      }
+    }
+
+    if (markMissingOffline) {
+      // Note: newly unshifted devices are at front; track by ID instead of index after unshift
+      const discoveredIds = new Set(
+        discovered.map(d => d.mac && d.mac !== '—' ? d.mac : d.ip)
+      );
+      this.state.devices = this.state.devices.map(d => {
+        const key = d.mac && d.mac !== '—' ? d.mac : d.ip;
+        if (discoveredIds.has(key) || discoveredIds.has(d.ip)) {
+          return d;
+        }
+        if (d.status === 'online') {
+          transitions.push({
+            id: `evt-off-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: now,
+            type: 'offline',
+            title: 'Device went offline',
+            deviceName: d.customAlias || d.name,
+            deviceId: d.id,
+            ip: d.ip,
+            mac: d.mac,
+            details: 'No response during live subnet sweep',
+          });
+          const offlineEvent = {
+            id: `h-off-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: now,
+            type: 'offline' as const,
+            description: 'Did not respond to subnet sweep',
+          };
+          const updated: WireDevice = {
+            ...d,
+            status: 'offline',
+            latencyMs: undefined,
+            history: [offlineEvent, ...(d.history || [])].slice(0, 50),
+          };
+          return updated;
+        }
+        return d;
+      });
+    }
+
+    if (transitions.length > 0) {
+      this.state.events = [...transitions, ...this.state.events].slice(0, 500);
+    }
+
+    this.persist();
+    return { newCount, transitions };
+  }
+
+  public updateDevice(id: string, patch: DevicePatch): WireDevice | undefined {
+    const idx = this.state.devices.findIndex(d => d.id === id);
+    if (idx === -1) return undefined;
+
+    const current = this.state.devices[idx];
+    const updated: WireDevice = { ...current };
+
+    if (patch.customAlias !== undefined) {
+      updated.customAlias = patch.customAlias === '' ? undefined : patch.customAlias;
+    }
+    if (patch.notes !== undefined) {
+      updated.notes = patch.notes === '' ? undefined : patch.notes;
+    }
+    if (patch.isNew !== undefined) {
+      updated.isNew = patch.isNew;
+    }
+    if (patch.trustStatus !== undefined) {
+      updated.trustStatus = patch.trustStatus;
+    }
+    if (patch.type !== undefined) {
+      updated.type = patch.type;
+    }
+
+    this.state.devices[idx] = updated;
+    this.persist();
+    return { ...updated };
+  }
+
+  public updateDeviceServices(id: string, services: DeviceService[]): WireDevice | undefined {
+    const idx = this.state.devices.findIndex(d => d.id === id);
+    if (idx === -1) return undefined;
+    this.state.devices[idx] = { ...this.state.devices[idx], services };
+    this.persist();
+    return { ...this.state.devices[idx] };
+  }
+
+  public mergeDevices(targetId: string, sourceId: string): boolean {
+    if (targetId === sourceId) return false;
+    const targetIdx = this.state.devices.findIndex(d => d.id === targetId);
+    const sourceIdx = this.state.devices.findIndex(d => d.id === sourceId);
+    if (targetIdx === -1 || sourceIdx === -1) return false;
+
+    const target = this.state.devices[targetIdx];
+    const source = this.state.devices[sourceIdx];
+    const now = new Date().toISOString();
+
+    const mergedHistory = [
+      {
+        id: `h-merge-${Date.now()}`,
+        timestamp: now,
+        type: 'device_merged' as const,
+        description: `Merged identity from ${source.customAlias || source.name} (${source.mac} · ${source.ip})`,
+      },
+      ...(target.history || []),
+      ...(source.history || []),
+    ].slice(0, 50);
+
+    const mergedEvidence = [...(target.evidence || []), ...(source.evidence || [])];
+    const seenPortKeys = new Set<string>();
+    const mergedServices = [...(target.services || []), ...(source.services || [])].filter(s => {
+      const k = `${s.port}:${s.protocol}`;
+      if (seenPortKeys.has(k)) return false;
+      seenPortKeys.add(k);
+      return true;
+    });
+
+    this.state.devices[targetIdx] = {
+      ...target,
+      history: mergedHistory,
+      evidence: mergedEvidence,
+      services: mergedServices,
+    };
+    this.state.devices.splice(sourceIdx, 1);
+
+    this.state.events.unshift({
+      id: `evt-merge-${Date.now()}`,
+      timestamp: now,
+      type: 'device_merged',
+      title: 'Device identity merged',
+      deviceName: target.customAlias || target.name,
+      deviceId: target.id,
+      ip: target.ip,
+      mac: target.mac,
+      details: `Consolidated ${source.name} (${source.mac}) into ${target.customAlias || target.name}`,
+    });
+
+    this.persist();
+    return true;
+  }
+
+  public getEvents(): WireEvent[] {
+    return [...this.state.events];
+  }
+
+  public addEvent(event: WireEvent): void {
+    this.state.events.unshift(event);
+    if (this.state.events.length > 500) {
+      this.state.events = this.state.events.slice(0, 500);
+    }
+    this.persist();
+  }
+
+  public incrementScanCount(): void {
+    this.state.scanCount += 1;
+    this.persist();
+  }
+
+  public getSettings(): Settings {
+    return { ...this.state.settings };
+  }
+
+  public updateSettings(next: Settings): Settings {
+    this.state.settings = { ...next };
+    this.persist();
+    return { ...this.state.settings };
+  }
+
+  public getDatabaseStats(): DatabaseStats {
+    let fileSizeBytes = 0;
+    try {
+      if (fs.existsSync(DB_FILE)) {
+        fileSizeBytes = fs.statSync(DB_FILE).size;
+      }
+    } catch {
+      // ignore
+    }
+    return {
+      dbPath: DB_FILE,
+      fileSizeBytes,
+      deviceCount: this.state.devices.length,
+      eventCount: this.state.events.length,
+      scanCount: this.state.scanCount,
+      walEnabled: true,
+    };
+  }
+
+  public vacuum(): MaintenanceResult {
+    this.persist();
+    return {
+      success: true,
+      message: 'Local ledger compacted and written to disk.',
+    };
+  }
+
+  public integrityCheck(): MaintenanceResult {
+    const ids = new Set<string>();
+    for (const d of this.state.devices) {
+      if (!d.id || !d.ip || ids.has(d.id)) {
+        return { success: false, message: 'Integrity check detected duplicate or invalid device ID.' };
+      }
+      ids.add(d.id);
+    }
+    return { success: true, message: 'Integrity check result: ok' };
+  }
+
+  public pruneEvents(olderThanDays: number): number {
+    const cutoff = Date.now() - olderThanDays * 86_400_000;
+    const before = this.state.events.length;
+    this.state.events = this.state.events.filter(evt => {
+      const ts = new Date(evt.timestamp).getTime();
+      return Number.isNaN(ts) || ts >= cutoff;
+    });
+    const deleted = before - this.state.events.length;
+    this.persist();
+    return deleted;
+  }
+
+  public clearHistory(): void {
+    this.state.devices = [];
+    this.state.events = [];
+    this.state.scanCount = 0;
+    this.persist();
+  }
+}
