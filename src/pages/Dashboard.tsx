@@ -175,7 +175,7 @@ export const Dashboard: React.FC = () => {
           </div>
           <div className="text-[11px] text-neutral-500 dark:text-neutral-400 flex justify-between">
             <span>Devices identified: <strong className="font-mono">{scanProgress.found}</strong></span>
-            <span>Live ICMP/TCP + ARP/mDNS/SSDP/NBNS sweep in progress</span>
+            <span>ICMP sweep + ARP cache merge (64 concurrent workers, no added delay)</span>
           </div>
         </div>
       )}

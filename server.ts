@@ -162,6 +162,13 @@ async function bootstrap() {
   });
 
   app.post('/v1/scans', (req, res) => {
+    if (req.body?.source === 'scheduled') {
+      const tick = engine.runScheduledScanTick();
+      if (tick.skipped) {
+        return res.status(200).json({ scanId: tick.scanId, skipped: true, reason: 'scheduled scan skipped, previous scan still running' });
+      }
+      return res.status(202).json({ scanId: tick.scanId });
+    }
     const type = req.body?.type === 'full' ? 'full' : 'quick';
     const target = typeof req.body?.target === 'string' && req.body.target.trim() ? req.body.target.trim() : 'active';
     try {
@@ -173,6 +180,26 @@ async function bootstrap() {
     } catch (err) {
       res.status(400).json({ error: { code: 'invalid_argument', message: err instanceof Error ? err.message : 'Invalid scan target' } });
     }
+  });
+
+  app.get('/v1/scans/active', (_req, res) => {
+    res.json(engine.getActiveScan());
+  });
+
+  app.post('/v1/scans/cancel', (_req, res) => {
+    const result = engine.cancelScan();
+    if (!result.cancelled) {
+      return res.status(404).json({ error: { code: 'not_found', message: 'No active scan running' } });
+    }
+    res.json(result);
+  });
+
+  app.post('/v1/scans/:id/cancel', (req, res) => {
+    const result = engine.cancelScan(req.params.id);
+    if (!result.cancelled) {
+      return res.status(404).json({ error: { code: 'not_found', message: 'Active scan not found' } });
+    }
+    res.json(result);
   });
 
   app.get('/v1/scans/:id', (req, res) => {

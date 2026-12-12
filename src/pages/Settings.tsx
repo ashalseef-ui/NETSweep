@@ -354,7 +354,7 @@ export const Settings: React.FC = () => {
                 Automatic discovery
               </div>
               <div className="text-neutral-400 text-[11px]">
-                Continuously listen to ARP broadcasts and passive NDP packets
+                Run scheduled Quick discovery scans in the background (skipped automatically if a scan is already running)
               </div>
             </div>
             <button
@@ -381,7 +381,7 @@ export const Settings: React.FC = () => {
                 Scan interval
               </div>
               <div className="text-neutral-400 text-[11px]">
-                Periodic active ICMP sweep frequency
+                Periodic ICMP sweep + ARP cache merge frequency (64 concurrent workers, no added delay)
               </div>
             </div>
             <select

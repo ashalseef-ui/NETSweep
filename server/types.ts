@@ -70,6 +70,8 @@ export interface WireDevice {
   status: DeviceStatus;
   isNew?: boolean;
   isRandomizedMac: boolean;
+  isLocalHost?: boolean;
+  isRouted?: boolean;
   trustStatus: TrustStatus;
   mergedInto?: string;
   firstSeen: string;
@@ -160,6 +162,7 @@ export interface WireScanResult {
   errors: number;
   durationMs: number;
   timestamp: string;
+  cancelled?: boolean;
 }
 
 export interface DevicePatch {

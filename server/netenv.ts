@@ -45,10 +45,31 @@ export function computeNetworkAddress(ip: string, netmask: string): string {
   return intToIp((ipInt & maskInt) >>> 0);
 }
 
+export const PORT_SCAN_CONCURRENCY = 8;
+
+/**
+ * Returns the exact CIDR slice scanned by `enumerateScanTargets`.
+ * Preserves interfaces with prefix longer than /24 (e.g. /25-/32) except /32
+ * host routes, and scopes shorter prefixes (e.g. /16 or /20) to the host's local /24.
+ */
+export function enumerateLocalSliceCidr(localIp: string, netmask: string): string {
+  const prefix = netmaskToPrefix(netmask);
+  const ipInt = ipToInt(localIp);
+  if (!ipInt) return `${localIp}/24`;
+  if (prefix >= 24 && prefix <= 30) {
+    const maskInt = ipToInt(netmask);
+    const netInt = (ipInt & maskInt) >>> 0;
+    return `${intToIp(netInt)}/${prefix}`;
+  }
+  const base = localIp.split('.').slice(0, 3).join('.');
+  return `${base}.0/24`;
+}
+
 /**
  * Returns usable IPv4 target addresses for scanning.
- * If the subnet is larger than a /24 (e.g. /16 or /20), scopes the scan to the
- * host's local /24 slice so sweeps complete rapidly without flooding.
+ * Preserves interfaces with prefix longer than /24 (e.g. /25-/30);
+ * if the subnet prefix is shorter than /24 (e.g. /16 or /20) or /32,
+ * scopes the scan to the host's local /24 slice so sweeps complete rapidly.
  */
 export function enumerateScanTargets(localIp: string, netmask: string): string[] {
   const prefix = netmaskToPrefix(netmask);
@@ -370,12 +391,16 @@ export async function discoverWanIpStun(timeoutMs = 1300): Promise<string | null
 
 /**
  * Probes host reachability using OS ICMP ping, falling back to fast TCP knock
- * (where TCP RST / ECONNREFUSED also confirms the IP stack is alive).
+ * (ports 80, 443, 445, 22) whenever ICMP times out, fails, or lacks permissions.
+ * Both TCP connect and ECONNREFUSED/TCP RST confirm the host IP stack is alive.
  */
 export async function pingHostLive(
   ip: string,
-  timeoutMs = 500
+  timeoutMs = 500,
+  signal?: AbortSignal
 ): Promise<{ success: boolean; latencyMs: number }> {
+  if (signal?.aborted) return { success: false, latencyMs: 0 };
+
   const start = Date.now();
   const isWin = process.platform === 'win32';
   const args = isWin
@@ -386,46 +411,55 @@ export async function pingHostLive(
 
   try {
     const { stdout } = await execFileAsync('ping', args, {
-      timeout: timeoutMs + 700,
+      timeout: Math.max(timeoutMs + 80, 320),
       windowsHide: true,
+      signal,
     });
     const m = stdout.match(/time[=<]\s*([\d.]+)\s*ms/i);
     const rtt = m ? Math.max(1, Math.round(Number(m[1]))) : Math.max(1, Date.now() - start);
     return { success: true, latencyMs: rtt };
   } catch (err: unknown) {
-    // If ping binary isn't installed or lacks raw socket permissions, fall back to TCP knock
-    const code = (err as { code?: string | number })?.code;
-    if (code === 'ENOENT' || code === 'EPERM' || code === 'EACCES') {
-      return tcpKnockAlive(ip, timeoutMs);
+    if (signal?.aborted || (err as { name?: string })?.name === 'AbortError') {
+      return { success: false, latencyMs: 0 };
     }
-    return { success: false, latencyMs: 0 };
+    // ICMP timed out, unreachable, binary missing, or lacked raw socket permissions -> TCP knock fallback
+    return tcpKnockAlive(ip, timeoutMs, signal);
   }
 }
 
 async function tcpKnockAlive(
   ip: string,
-  timeoutMs = 350
+  timeoutMs = 320,
+  signal?: AbortSignal
 ): Promise<{ success: boolean; latencyMs: number }> {
+  if (signal?.aborted) return { success: false, latencyMs: 0 };
   const ports = [80, 443, 445, 22];
   const results = await Promise.all(
     ports.map(
       port =>
         new Promise<{ alive: boolean; ms: number }>(resolve => {
+          if (signal?.aborted) {
+            resolve({ alive: false, ms: 0 });
+            return;
+          }
           const started = Date.now();
           const sock = new net.Socket();
           let settled = false;
-          const done = (alive: boolean) => {
+          const onAbort = () => finish(false);
+          const finish = (alive: boolean) => {
             if (settled) return;
             settled = true;
+            signal?.removeEventListener('abort', onAbort);
             sock.destroy();
             resolve({ alive, ms: Math.max(1, Date.now() - started) });
           };
+          signal?.addEventListener('abort', onAbort, { once: true });
           sock.setTimeout(timeoutMs);
-          sock.on('connect', () => done(true));
-          sock.on('timeout', () => done(false));
+          sock.on('connect', () => finish(true));
+          sock.on('timeout', () => finish(false));
           sock.on('error', (e: NodeJS.ErrnoException) => {
-            // ECONNREFUSED proves the remote host kernel responded with TCP RST
-            done(e.code === 'ECONNREFUSED');
+            // ECONNREFUSED / ECONNRESET proves the remote host kernel responded with TCP RST
+            finish(e.code === 'ECONNREFUSED' || e.code === 'ECONNRESET');
           });
           sock.connect(port, ip);
         })
@@ -534,168 +568,236 @@ function decodeDnsName(buf: Buffer, offset: number, depth = 0): { name: string; 
   return { name: labels.join('.'), nextOffset: endOffset };
 }
 
+function resolveMulticastInterfaces(interfaceIps?: string[]): string[] {
+  if (interfaceIps !== undefined) {
+    return Array.from(new Set(interfaceIps.filter(ip => net.isIPv4(ip))));
+  }
+  const raw = os.networkInterfaces();
+  const ips: string[] = [];
+  for (const addrs of Object.values(raw)) {
+    if (!addrs) continue;
+    for (const addr of addrs) {
+      if (addr.family === 'IPv4' && !addr.internal && net.isIPv4(addr.address)) {
+        ips.push(addr.address);
+      }
+    }
+  }
+  return Array.from(new Set(ips));
+}
+
 /**
  * Real UDP multicast mDNS / DNS-SD probe over 224.0.0.251:5353.
+ * Sends probes explicitly out of each selected local interface.
  */
-export async function queryMdns(timeoutMs = 900): Promise<Map<string, DiscoveryEvidence[]>> {
+export async function queryMdns(
+  timeoutMs = 900,
+  interfaceIps?: string[],
+  signal?: AbortSignal
+): Promise<Map<string, DiscoveryEvidence[]>> {
   const results = new Map<string, DiscoveryEvidence[]>();
+  const targetIfaces = resolveMulticastInterfaces(interfaceIps);
+  if (targetIfaces.length === 0 || signal?.aborted) return results;
+
   const now = new Date().toISOString();
+  const header = Buffer.alloc(12);
+  header.writeUInt16BE(0x0000, 0);
+  header.writeUInt16BE(0x0000, 2);
+  header.writeUInt16BE(1, 4);
+  const qName = encodeDnsName('_services._dns-sd._udp.local');
+  const qTail = Buffer.alloc(4);
+  qTail.writeUInt16BE(12, 0);
+  qTail.writeUInt16BE(1, 2);
+  const pkt = Buffer.concat([header, qName, qTail]);
 
   return new Promise(resolve => {
-    const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    const sockets: dgram.Socket[] = [];
     let closed = false;
     const finish = () => {
       if (closed) return;
       closed = true;
-      try {
-        socket.close();
-      } catch {
-        // ignore
+      signal?.removeEventListener('abort', finish);
+      for (const sock of sockets) {
+        try {
+          sock.close();
+        } catch {
+          // ignore
+        }
       }
       resolve(results);
     };
 
     const timer = setTimeout(finish, timeoutMs);
-    socket.on('error', () => {
+    signal?.addEventListener('abort', () => {
       clearTimeout(timer);
       finish();
-    });
+    }, { once: true });
 
-    socket.on('message', (msg, rinfo) => {
-      try {
-        if (msg.length < 12) return;
-        const qdCount = msg.readUInt16BE(4);
-        const anCount = msg.readUInt16BE(6);
-        const nsCount = msg.readUInt16BE(8);
-        const arCount = msg.readUInt16BE(10);
-        let offset = 12;
+    for (const ifaceIp of targetIfaces) {
+      const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      sockets.push(socket);
 
-        for (let i = 0; i < qdCount && offset < msg.length; i++) {
-          const q = decodeDnsName(msg, offset);
-          offset = q.nextOffset + 4;
+      socket.on('error', () => {
+        try {
+          socket.close();
+        } catch {
+          // ignore single-interface bind failure
         }
+      });
 
-        const totalRRs = anCount + nsCount + arCount;
-        for (let i = 0; i < totalRRs && offset + 10 <= msg.length; i++) {
-          const rrName = decodeDnsName(msg, offset);
-          offset = rrName.nextOffset;
-          if (offset + 10 > msg.length) break;
-          const rType = msg.readUInt16BE(offset);
-          const rdLen = msg.readUInt16BE(offset + 8);
-          offset += 10;
-          if (offset + rdLen > msg.length) break;
+      socket.on('message', (msg, rinfo) => {
+        try {
+          if (msg.length < 12) return;
+          const qdCount = msg.readUInt16BE(4);
+          const anCount = msg.readUInt16BE(6);
+          const nsCount = msg.readUInt16BE(8);
+          const arCount = msg.readUInt16BE(10);
+          let offset = 12;
 
-          const ip = rinfo.address;
-          if (!results.has(ip)) results.set(ip, []);
-          const list = results.get(ip)!;
+          for (let i = 0; i < qdCount && offset < msg.length; i++) {
+            const q = decodeDnsName(msg, offset);
+            offset = q.nextOffset + 4;
+          }
 
-          if (rType === 12) {
-            // PTR record (service announcement)
-            const ptrTarget = decodeDnsName(msg, offset).name;
-            if (rrName.name.includes('_services._dns-sd._udp.local') && ptrTarget) {
-              if (!list.some(e => e.key === 'service' && e.value === ptrTarget)) {
-                list.push({ source: 'mDNS', ip, key: 'service', value: ptrTarget, observedAt: now });
+          const totalRRs = anCount + nsCount + arCount;
+          for (let i = 0; i < totalRRs && offset + 10 <= msg.length; i++) {
+            const rrName = decodeDnsName(msg, offset);
+            offset = rrName.nextOffset;
+            if (offset + 10 > msg.length) break;
+            const rType = msg.readUInt16BE(offset);
+            const rdLen = msg.readUInt16BE(offset + 8);
+            offset += 10;
+            if (offset + rdLen > msg.length) break;
+
+            const ip = rinfo.address;
+            if (!results.has(ip)) results.set(ip, []);
+            const list = results.get(ip)!;
+
+            if (rType === 12) {
+              const ptrTarget = decodeDnsName(msg, offset).name;
+              if (rrName.name.includes('_services._dns-sd._udp.local') && ptrTarget) {
+                if (!list.some(e => e.key === 'service' && e.value === ptrTarget)) {
+                  list.push({ source: 'mDNS', ip, key: 'service', value: ptrTarget, observedAt: now });
+                }
+              }
+            } else if (rType === 1 && rrName.name.endsWith('.local')) {
+              if (!list.some(e => e.key === 'hostname' && e.value === rrName.name)) {
+                list.push({ source: 'mDNS', ip, key: 'hostname', value: rrName.name, observedAt: now });
+              }
+            } else if (rType === 33 && rdLen > 6) {
+              const srvTarget = decodeDnsName(msg, offset + 6).name;
+              if (srvTarget.endsWith('.local') && !list.some(e => e.key === 'hostname' && e.value === srvTarget)) {
+                list.push({ source: 'mDNS', ip, key: 'hostname', value: srvTarget, observedAt: now });
               }
             }
-          } else if (rType === 1 && rrName.name.endsWith('.local')) {
-            // A record -> local hostname
-            if (!list.some(e => e.key === 'hostname' && e.value === rrName.name)) {
-              list.push({ source: 'mDNS', ip, key: 'hostname', value: rrName.name, observedAt: now });
-            }
-          } else if (rType === 33 && rdLen > 6) {
-            // SRV record -> target host
-            const srvTarget = decodeDnsName(msg, offset + 6).name;
-            if (srvTarget.endsWith('.local') && !list.some(e => e.key === 'hostname' && e.value === srvTarget)) {
-              list.push({ source: 'mDNS', ip, key: 'hostname', value: srvTarget, observedAt: now });
-            }
+            offset += rdLen;
           }
-          offset += rdLen;
+        } catch {
+          // ignore malformed packets
         }
-      } catch {
-        // ignore malformed packets
-      }
-    });
+      });
 
-    const header = Buffer.alloc(12);
-    header.writeUInt16BE(0x0000, 0);
-    header.writeUInt16BE(0x0000, 2);
-    header.writeUInt16BE(1, 4); // 1 question
-    const qName = encodeDnsName('_services._dns-sd._udp.local');
-    const qTail = Buffer.alloc(4);
-    qTail.writeUInt16BE(12, 0); // PTR
-    qTail.writeUInt16BE(1, 2); // IN
-    const pkt = Buffer.concat([header, qName, qTail]);
-
-    socket.bind(0, () => {
-      try {
-        socket.send(pkt, 5353, '224.0.0.251');
-      } catch {
-        clearTimeout(timer);
-        finish();
-      }
-    });
+      socket.bind(0, ifaceIp, () => {
+        try {
+          socket.setMulticastInterface(ifaceIp);
+        } catch {
+          // ignore if interface restricts multicast sockopt
+        }
+        try {
+          socket.send(pkt, 5353, '224.0.0.251');
+        } catch {
+          // ignore send errors on restricted interface
+        }
+      });
+    }
   });
 }
 
 /**
  * Real UDP multicast SSDP / UPnP discovery over 239.255.255.250:1900.
+ * Sends M-SEARCH explicitly out of each selected local interface.
  * Strict Zero-Fetch Location invariant: Location URLs are recorded only, never fetched.
  */
-export async function querySsdp(timeoutMs = 1000): Promise<Map<string, DiscoveryEvidence[]>> {
+export async function querySsdp(
+  timeoutMs = 1000,
+  interfaceIps?: string[],
+  signal?: AbortSignal
+): Promise<Map<string, DiscoveryEvidence[]>> {
   const results = new Map<string, DiscoveryEvidence[]>();
+  const targetIfaces = resolveMulticastInterfaces(interfaceIps);
+  if (targetIfaces.length === 0 || signal?.aborted) return results;
+
   const now = new Date().toISOString();
+  const probe = Buffer.from(
+    'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: 1\r\nST: ssdp:all\r\n\r\n',
+    'utf8'
+  );
 
   return new Promise(resolve => {
-    const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    const sockets: dgram.Socket[] = [];
     let closed = false;
     const finish = () => {
       if (closed) return;
       closed = true;
-      try {
-        socket.close();
-      } catch {
-        // ignore
+      signal?.removeEventListener('abort', finish);
+      for (const sock of sockets) {
+        try {
+          sock.close();
+        } catch {
+          // ignore
+        }
       }
       resolve(results);
     };
 
     const timer = setTimeout(finish, timeoutMs);
-    socket.on('error', () => {
+    signal?.addEventListener('abort', () => {
       clearTimeout(timer);
       finish();
-    });
+    }, { once: true });
 
-    socket.on('message', (msg, rinfo) => {
-      const text = msg.toString('utf8');
-      const ip = rinfo.address;
-      if (!results.has(ip)) results.set(ip, []);
-      const list = results.get(ip)!;
+    for (const ifaceIp of targetIfaces) {
+      const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      sockets.push(socket);
 
-      for (const line of text.split(/\r?\n/)) {
-        const sep = line.indexOf(':');
-        if (sep === -1) continue;
-        const k = line.slice(0, sep).trim().toLowerCase();
-        const v = line.slice(sep + 1).trim();
-        if (!v) continue;
-        if ((k === 'st' || k === 'server' || k === 'location') && !list.some(e => e.key === k)) {
-          list.push({ source: 'SSDP', ip, key: k, value: v, observedAt: now });
+      socket.on('error', () => {
+        try {
+          socket.close();
+        } catch {
+          // ignore single-interface bind failure
         }
-      }
-    });
+      });
 
-    const probe = Buffer.from(
-      'M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: "ssdp:discover"\r\nMX: 1\r\nST: ssdp:all\r\n\r\n',
-      'utf8'
-    );
+      socket.on('message', (msg, rinfo) => {
+        const text = msg.toString('utf8');
+        const ip = rinfo.address;
+        if (!results.has(ip)) results.set(ip, []);
+        const list = results.get(ip)!;
 
-    socket.bind(0, () => {
-      try {
-        socket.send(probe, 1900, '239.255.255.250');
-      } catch {
-        clearTimeout(timer);
-        finish();
-      }
-    });
+        for (const line of text.split(/\r?\n/)) {
+          const sep = line.indexOf(':');
+          if (sep === -1) continue;
+          const k = line.slice(0, sep).trim().toLowerCase();
+          const v = line.slice(sep + 1).trim();
+          if (!v) continue;
+          if ((k === 'st' || k === 'server' || k === 'location') && !list.some(e => e.key === k)) {
+            list.push({ source: 'SSDP', ip, key: k, value: v, observedAt: now });
+          }
+        }
+      });
+
+      socket.bind(0, ifaceIp, () => {
+        try {
+          socket.setMulticastInterface(ifaceIp);
+        } catch {
+          // ignore if interface restricts multicast sockopt
+        }
+        try {
+          socket.send(probe, 1900, '239.255.255.250');
+        } catch {
+          // ignore send errors on restricted interface
+        }
+      });
+    }
   });
 }
 
@@ -844,19 +946,32 @@ export async function probeTcpPort(
   });
 }
 
-export async function scanTcpPortsLive(ip: string): Promise<DeviceService[]> {
-  const results = await Promise.all(
-    COMMON_TCP_PORTS.map(async ({ port, service }) => {
+export async function scanTcpPortsLive(
+  ip: string,
+  concurrency = PORT_SCAN_CONCURRENCY,
+  signal?: AbortSignal
+): Promise<DeviceService[]> {
+  const results: Array<DeviceService | null> = new Array(COMMON_TCP_PORTS.length).fill(null);
+  let cursor = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), COMMON_TCP_PORTS.length);
+
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (!signal?.aborted) {
+      const idx = cursor++;
+      if (idx >= COMMON_TCP_PORTS.length) break;
+      const { port, service } = COMMON_TCP_PORTS[idx];
       const probe = await probeTcpPort(ip, port, 350);
-      return {
+      results[idx] = {
         port,
-        protocol: 'TCP' as const,
+        protocol: 'TCP',
         service,
-        status: probe.open ? ('Open' as const) : ('Closed' as const),
+        status: probe.open ? 'Open' : 'Closed',
       };
-    })
-  );
-  return results.filter(r => r.status === 'Open');
+    }
+  });
+
+  await Promise.all(workers);
+  return results.filter((r): r is DeviceService => r !== null && r.status === 'Open');
 }
 
 export async function sendWakeOnLanPacket(

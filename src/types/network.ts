@@ -53,4 +53,5 @@ export interface ScanResult {
   errors: number;
   durationMs: number;
   timestamp: string;
+  cancelled?: boolean;
 }

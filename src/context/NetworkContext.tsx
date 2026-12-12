@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import { Device, DeviceService } from '../types/device';
 import { NetworkInfo, ScanResult } from '../types/network';
 import { NetworkEvent } from '../types/events';
@@ -39,6 +39,7 @@ interface NetworkContextType {
   selectedDeviceId: string | null;
   activePage: AppPage;
   isScanning: boolean;
+  activeScanId: string | null;
   scanProgress: ScanProgressInfo;
   lastScanResult: ScanResult | null;
   isLoading: boolean;
@@ -47,6 +48,7 @@ interface NetworkContextType {
   navigateTo: (page: AppPage, deviceId?: string) => void;
   selectDevice: (id: string | null) => void;
   startScan: (type?: 'quick' | 'full', target?: string) => Promise<ScanResult | null>;
+  cancelScan: () => Promise<void>;
   refresh: () => Promise<void>;
   refreshSubnets: () => Promise<void>;
   createSubnet: (input: CreateSubnetInput) => Promise<SubnetRecord>;
@@ -78,6 +80,9 @@ export const NetworkProvider: React.FC<{
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
   const [activePage, setActivePage] = useState<AppPage>('dashboard');
   const [isScanning, setIsScanning] = useState<boolean>(false);
+  const isScanningRef = useRef<boolean>(false);
+  isScanningRef.current = isScanning;
+  const [activeScanId, setActiveScanId] = useState<string | null>(null);
   const [scanProgress, setScanProgress] = useState<ScanProgressInfo>({
     progress: 0,
     scanned: 0,
@@ -88,30 +93,70 @@ export const NetworkProvider: React.FC<{
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(startupError ?? null);
 
+  const syncPostScan = useCallback(async () => {
+    const [devs, net, evts, subs, nbrs, assets] = await Promise.all([
+      service.getDevices(),
+      service.getNetworkInfo(),
+      service.getEvents(),
+      service.getSubnets ? service.getSubnets().catch(() => []) : Promise.resolve([]),
+      service.getNeighbors ? service.getNeighbors().catch(() => null) : Promise.resolve(null),
+      service.getAssetSummary ? service.getAssetSummary().catch(() => null) : Promise.resolve(null),
+    ]);
+    setDevices(devs);
+    setNetworkInfo(net);
+    setEvents(evts);
+    setSubnets(subs);
+    setNeighbors(nbrs);
+    setAssetSummary(assets);
+  }, [service]);
+
+  const attachRunningScan = useCallback(
+    async (scanId: string, initial?: { progress: number; scanned: number; total: number; found: number }) => {
+      if (!service.resumeScan) return;
+      setIsScanning(true);
+      setActiveScanId(scanId);
+      if (initial) {
+        setScanProgress({
+          progress: initial.progress,
+          scanned: initial.scanned,
+          total: initial.total,
+          found: initial.found,
+        });
+      }
+      try {
+        const result = await service.resumeScan(scanId, (progress, scanned, total, found) => {
+          setScanProgress({ progress, scanned, total, found });
+        });
+        setLastScanResult(result);
+        await syncPostScan();
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'Network scan encountered an error';
+        setError(message);
+      } finally {
+        setIsScanning(false);
+        setActiveScanId(null);
+      }
+    },
+    [service, syncPostScan]
+  );
+
   const loadData = useCallback(async () => {
     try {
       setError(null);
-      const [devs, net, evts, subs, nbrs, assets] = await Promise.all([
-        service.getDevices(),
-        service.getNetworkInfo(),
-        service.getEvents(),
-        service.getSubnets ? service.getSubnets().catch(() => []) : Promise.resolve([]),
-        service.getNeighbors ? service.getNeighbors().catch(() => null) : Promise.resolve(null),
-        service.getAssetSummary ? service.getAssetSummary().catch(() => null) : Promise.resolve(null),
-      ]);
-      setDevices(devs);
-      setNetworkInfo(net);
-      setEvents(evts);
-      setSubnets(subs);
-      setNeighbors(nbrs);
-      setAssetSummary(assets);
+      await syncPostScan();
+      if (service.getActiveScan && service.resumeScan && !isScanningRef.current) {
+        const active = await service.getActiveScan().catch(() => null);
+        if (active && !active.done) {
+          void attachRunningScan(active.scanId, active);
+        }
+      }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to query local network state';
       setError(message);
     } finally {
       setIsLoading(false);
     }
-  }, [service]);
+  }, [service, syncPostScan, attachRunningScan]);
 
   useEffect(() => {
     loadData();
@@ -146,23 +191,11 @@ export const NetworkProvider: React.FC<{
           (progress, scanned, total, found) => {
             setScanProgress({ progress, scanned, total, found });
           },
-          target
+          target,
+          scanId => setActiveScanId(scanId)
         );
         setLastScanResult(result);
-        const [devs, net, evts, subs, nbrs, assets] = await Promise.all([
-          service.getDevices(),
-          service.getNetworkInfo(),
-          service.getEvents(),
-          service.getSubnets ? service.getSubnets().catch(() => []) : Promise.resolve([]),
-          service.getNeighbors ? service.getNeighbors().catch(() => null) : Promise.resolve(null),
-          service.getAssetSummary ? service.getAssetSummary().catch(() => null) : Promise.resolve(null),
-        ]);
-        setDevices(devs);
-        setNetworkInfo(net);
-        setEvents(evts);
-        setSubnets(subs);
-        setNeighbors(nbrs);
-        setAssetSummary(assets);
+        await syncPostScan();
         return result;
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : 'Network scan encountered an error';
@@ -170,10 +203,21 @@ export const NetworkProvider: React.FC<{
         return null;
       } finally {
         setIsScanning(false);
+        setActiveScanId(null);
       }
     },
-    [isScanning, service, networkInfo?.totalAddresses]
+    [isScanning, service, networkInfo?.totalAddresses, syncPostScan]
   );
+
+  const cancelScan = useCallback(async () => {
+    if (!service.cancelScan) return;
+    try {
+      await service.cancelScan(activeScanId || undefined);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Could not cancel active scan';
+      setError(message);
+    }
+  }, [service, activeScanId]);
 
   const refresh = useCallback(async () => {
     setIsLoading(true);
@@ -307,6 +351,7 @@ export const NetworkProvider: React.FC<{
         selectedDeviceId,
         activePage,
         isScanning,
+        activeScanId,
         scanProgress,
         lastScanResult,
         isLoading,
@@ -314,6 +359,7 @@ export const NetworkProvider: React.FC<{
         navigateTo,
         selectDevice,
         startScan,
+        cancelScan,
         refresh,
         refreshSubnets,
         createSubnet,

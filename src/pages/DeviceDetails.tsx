@@ -509,9 +509,17 @@ export const DeviceDetails: React.FC = () => {
             Latency
           </div>
           <div className="text-sm font-bold text-neutral-900 dark:text-neutral-100 font-mono tabular-nums">
-            {selectedDevice.latencyMs !== undefined ? `${selectedDevice.latencyMs} ms` : '—'}
+            {selectedDevice.isLocalHost
+              ? selectedDevice.latencyMs !== undefined
+                ? `local (${selectedDevice.latencyMs} ms)`
+                : 'local'
+              : selectedDevice.latencyMs !== undefined
+              ? `${selectedDevice.latencyMs} ms`
+              : '—'}
           </div>
-          <div className="text-[10px] text-neutral-400 mt-0.5">ICMP round trip time</div>
+          <div className="text-[10px] text-neutral-400 mt-0.5">
+            {selectedDevice.isLocalHost ? 'Local host interface' : 'ICMP / TCP round trip time'}
+          </div>
         </div>
 
         <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-md p-3 transition-colors">

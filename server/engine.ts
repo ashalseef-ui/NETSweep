@@ -13,7 +13,9 @@ import type {
 } from './types.ts';
 import { LedgerStore } from './store.ts';
 import {
+  PORT_SCAN_CONCURRENCY,
   discoverWanIpStun,
+  enumerateLocalSliceCidr,
   enumerateScanTargets,
   inspectHostNetwork,
   pingHostLive,
@@ -29,31 +31,42 @@ import { isRandomizedMac, lookupVendor } from './oui.ts';
 import { buildAutoSubnets, enumerateCidrTargets, ipMatchesCidr, parseCidr } from './subnets.ts';
 import { collectLiveNeighbors } from './neighbors.ts';
 
+/** Easy-to-adjust concurrency limits (64 concurrent sweep workers, no added delay) */
+export const SWEEP_WORKER_CONCURRENCY = 64;
+export const ENRICHMENT_HOST_CONCURRENCY = 32;
+export { PORT_SCAN_CONCURRENCY };
+
 export interface ScanSnapshot {
   scanId: string;
   type: 'quick' | 'full';
+  target?: string;
   progress: number;
   scanned: number;
   total: number;
   found: number;
   done: boolean;
+  cancelled?: boolean;
   error?: string;
   result?: WireScanResult;
 }
 
 class ScanJob extends EventEmitter {
   public snapshot: ScanSnapshot;
+  public readonly abortController = new AbortController();
+  public cancelled = false;
 
-  constructor(scanId: string, type: 'quick' | 'full', total: number) {
+  constructor(scanId: string, type: 'quick' | 'full', target: string, total: number) {
     super();
     this.snapshot = {
       scanId,
       type,
+      target,
       progress: 0,
       scanned: 0,
       total,
       found: 0,
       done: false,
+      cancelled: false,
     };
   }
 
@@ -61,6 +74,31 @@ class ScanJob extends EventEmitter {
     this.snapshot = { ...this.snapshot, ...patch };
     this.emit('change', this.snapshot);
   }
+
+  public cancel(): void {
+    if (this.snapshot.done || this.cancelled) return;
+    this.cancelled = true;
+    this.abortController.abort();
+  }
+}
+
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  workerFn: (item: T, index: number) => Promise<void>,
+  shouldStop?: () => boolean
+): Promise<void> {
+  if (items.length === 0) return;
+  let cursor = 0;
+  const count = Math.min(Math.max(1, limit), items.length);
+  const workers = Array.from({ length: count }, async () => {
+    while (!shouldStop?.()) {
+      const idx = cursor++;
+      if (idx >= items.length) break;
+      await workerFn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
 }
 
 function inferDeviceType(
@@ -139,10 +177,31 @@ export class NetworkEngine {
     };
     const ms = intervalMap[settings.scanInterval] || 300_000;
     this.schedulerTimer = setInterval(() => {
-      if (!this.activeScanId) {
-        this.startScan('quick');
-      }
+      this.runScheduledScanTick();
     }, ms);
+  }
+
+  /**
+   * Executes one scheduled scan tick.
+   * Never starts or queues a scheduled scan while any scan (manual or scheduled) is running.
+   */
+  public runScheduledScanTick(): { started: boolean; skipped: boolean; scanId?: string } {
+    if (this.activeScanId) {
+      const existing = this.scans.get(this.activeScanId);
+      if (existing && !existing.snapshot.done) {
+        this.store.addEvent({
+          id: `evt-sched-skip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: new Date().toISOString(),
+          type: 'scan',
+          title: 'Scheduled scan skipped',
+          details: 'scheduled scan skipped, previous scan still running',
+        });
+        return { started: false, skipped: true, scanId: this.activeScanId };
+      }
+    }
+
+    const { scanId } = this.startScan('quick', 'active');
+    return { started: true, skipped: false, scanId };
   }
 
   public async getNetworkInfo(): Promise<NetworkInfo> {
@@ -208,6 +267,22 @@ export class NetworkEngine {
     return this.scans.get(id);
   }
 
+  public getActiveScan(): ScanSnapshot | null {
+    if (!this.activeScanId) return null;
+    const job = this.scans.get(this.activeScanId);
+    if (!job || job.snapshot.done) return null;
+    return job.snapshot;
+  }
+
+  public cancelScan(scanId?: string): { cancelled: boolean; scanId?: string } {
+    const id = scanId || this.activeScanId;
+    if (!id) return { cancelled: false };
+    const job = this.scans.get(id);
+    if (!job || job.snapshot.done) return { cancelled: false, scanId: id };
+    job.cancel();
+    return { cancelled: true, scanId: id };
+  }
+
   private autoScanTimestamps = new Map<string, string>();
   private lastConflictKey = '';
 
@@ -266,7 +341,7 @@ export class NetworkEngine {
     }
 
     const scanId = `scan-${Date.now()}`;
-    const job = new ScanJob(scanId, type, 254);
+    const job = new ScanJob(scanId, type, target, 254);
     this.scans.set(scanId, job);
     this.activeScanId = scanId;
 
@@ -275,7 +350,9 @@ export class NetworkEngine {
         done: true,
         error: err instanceof Error ? err.message : 'Live network scan failed',
       });
-      this.activeScanId = null;
+      if (this.activeScanId === scanId) {
+        this.activeScanId = null;
+      }
     });
 
     return { scanId, alreadyRunning: false };
@@ -285,8 +362,9 @@ export class NetworkEngine {
     const startedAt = Date.now();
     const netInfo = await inspectHostNetwork();
     const allSubnets = await this.getSubnets();
+    const autoSubnets = allSubnets.filter(s => s.source === 'auto');
 
-    // Resolve target subnets/CIDRs cleanly without throttling
+    // Resolve target subnets/CIDRs cleanly (64 concurrent workers, no added delay)
     const resolvedSubnets: SubnetRecord[] = [];
     if (target === 'all') {
       resolvedSubnets.push(...allSubnets.filter(s => s.scanEnabled));
@@ -296,37 +374,76 @@ export class NetworkEngine {
         resolvedSubnets.push(byId);
       } else {
         const parsed = parseCidr(target);
-        resolvedSubnets.push({
-          id: `adhoc-${parsed.cidr}`,
-          name: parsed.cidr,
-          cidr: parsed.cidr,
-          source: 'custom',
-          scanEnabled: true,
-          totalHosts: parsed.totalHosts,
-        });
+        const matchingAuto = autoSubnets.find(a => a.cidr === parsed.cidr);
+        resolvedSubnets.push(
+          matchingAuto || {
+            id: `adhoc-${parsed.cidr}`,
+            name: parsed.cidr,
+            cidr: parsed.cidr,
+            source: 'custom',
+            scanEnabled: true,
+            totalHosts: parsed.totalHosts,
+          }
+        );
       }
     }
 
-    let targets: string[] = [];
-    let scopeCidrs: string[] = [];
+    const targets: string[] = [];
+    const targetMetaMap = new Map<string, { subnet?: SubnetRecord; isDirectlyAttached: boolean }>();
+    const scopeCidrs: string[] = [];
+    const scannedSubnetIds = new Set<string>();
+    const selectedLocalIfaceIps = new Set<string>();
+
     if (resolvedSubnets.length > 0) {
       const seenIps = new Set<string>();
       for (const sub of resolvedSubnets) {
-        scopeCidrs.push(sub.cidr);
-        const ips =
-          sub.source === 'auto' && sub.cidr === netInfo.subnet && netInfo.netmask === '255.255.255.255'
-            ? enumerateScanTargets(netInfo.localIp, netInfo.netmask)
-            : enumerateCidrTargets(sub.cidr);
+        scannedSubnetIds.add(sub.id);
+        const isDirect = sub.source === 'auto';
+
+        // Determine actual IP list & exact scanned CIDR slice
+        let ips: string[];
+        let effectiveSliceCidr = sub.cidr;
+        if (isDirect && sub.cidr === netInfo.subnet && netInfo.netmask === '255.255.255.255') {
+          ips = enumerateScanTargets(netInfo.localIp, netInfo.netmask);
+          effectiveSliceCidr = enumerateLocalSliceCidr(netInfo.localIp, netInfo.netmask);
+        } else {
+          ips = enumerateCidrTargets(sub.cidr);
+        }
+        scopeCidrs.push(effectiveSliceCidr);
+
+        if (isDirect) {
+          for (const iface of netInfo.interfaces) {
+            if (iface.status === 'Connected' && (iface.name === sub.interfaceName || ipMatchesCidr(iface.ip, sub.cidr))) {
+              selectedLocalIfaceIps.add(iface.ip);
+            }
+          }
+        }
+
         for (const ip of ips) {
           if (!seenIps.has(ip)) {
             seenIps.add(ip);
             targets.push(ip);
+            targetMetaMap.set(ip, { subnet: sub, isDirectlyAttached: isDirect });
           }
         }
       }
     } else {
-      targets = enumerateScanTargets(netInfo.localIp, netInfo.netmask);
-      scopeCidrs = [netInfo.subnet];
+      const activeIps = enumerateScanTargets(netInfo.localIp, netInfo.netmask);
+      const activeSliceCidr = enumerateLocalSliceCidr(netInfo.localIp, netInfo.netmask);
+      scopeCidrs.push(activeSliceCidr);
+
+      const primaryAuto = autoSubnets.find(
+        s => s.interfaceName === netInfo.interfaceName || ipMatchesCidr(netInfo.localIp, s.cidr)
+      );
+      if (primaryAuto) scannedSubnetIds.add(primaryAuto.id);
+      if (netInfo.localIp && netInfo.localIp !== '127.0.0.1') {
+        selectedLocalIfaceIps.add(netInfo.localIp);
+      }
+
+      for (const ip of activeIps) {
+        targets.push(ip);
+        targetMetaMap.set(ip, { subnet: primaryAuto, isDirectlyAttached: true });
+      }
     }
 
     const total = targets.length;
@@ -336,45 +453,56 @@ export class NetworkEngine {
       throw new Error('No active IPv4 subnet targets found to scan.');
     }
 
-    // Start multicast discovery listeners in parallel
-    const mdnsPromise = queryMdns(job.snapshot.type === 'full' ? 1100 : 700);
-    const ssdpPromise = querySsdp(job.snapshot.type === 'full' ? 1100 : 700);
+    const targetSet = new Set(targets);
+    const multicastIfaceList = Array.from(selectedLocalIfaceIps);
 
-    const aliveHosts = new Map<string, number>(); // ip -> latencyMs
-    // Unthrottled high-concurrency probing (no artificial sleep/congestion throttling)
-    const concurrency = 64;
+    // Send mDNS/SSDP multicast probes explicitly out of each selected local interface only
+    const mdnsPromise =
+      multicastIfaceList.length > 0
+        ? queryMdns(job.snapshot.type === 'full' ? 1100 : 700, multicastIfaceList, job.abortController.signal)
+        : Promise.resolve(new Map<string, DiscoveryEvidence[]>());
+    const ssdpPromise =
+      multicastIfaceList.length > 0
+        ? querySsdp(job.snapshot.type === 'full' ? 1100 : 700, multicastIfaceList, job.abortController.signal)
+        : Promise.resolve(new Map<string, DiscoveryEvidence[]>());
+
+    const aliveHosts = new Map<string, number | undefined>(); // ip -> measured latencyMs (undefined if unmeasured)
     let scanned = 0;
+    let lastEmitAt = 0;
 
-    // Include local host itself immediately
-    aliveHosts.set(netInfo.localIp, 1);
-
-    // Concurrent batched live ping sweep across the detected subnet
-    for (let i = 0; i < targets.length; i += concurrency) {
-      const batch = targets.slice(i, i + concurrency);
-      const batchResults = await Promise.all(
-        batch.map(async ip => {
-          if (ip === netInfo.localIp) {
-            return { ip, success: true, latencyMs: 1 };
-          }
-          const res = await pingHostLive(ip, job.snapshot.type === 'full' ? 500 : 320);
-          return { ip, ...res };
-        })
-      );
-
-      for (const r of batchResults) {
-        if (r.success) {
-          aliveHosts.set(r.ip, r.latencyMs);
-        }
-      }
-
-      scanned = Math.min(total, i + batch.length);
-      const progress = Math.min(92, Math.round((scanned / total) * 92));
-      job.update({
-        scanned,
-        found: aliveHosts.size,
-        progress,
-      });
+    // Measure local host itself if inside the scanned target slice (never hardcode 1ms)
+    const probeTimeoutMs = job.snapshot.type === 'full' ? 500 : 320;
+    if (targetSet.has(netInfo.localIp)) {
+      const selfPing = await pingHostLive(netInfo.localIp, 250, job.abortController.signal);
+      aliveHosts.set(netInfo.localIp, selfPing.success ? selfPing.latencyMs : undefined);
     }
+
+    // True 64-worker pool: each worker immediately grabs the next IP when done (no batch stalling)
+    await runWithConcurrency(
+      targets,
+      SWEEP_WORKER_CONCURRENCY,
+      async ip => {
+        if (job.cancelled) return;
+        if (ip !== netInfo.localIp) {
+          const res = await pingHostLive(ip, probeTimeoutMs, job.abortController.signal);
+          if (res.success) {
+            aliveHosts.set(ip, res.latencyMs);
+          }
+        }
+        scanned += 1;
+        const nowTs = Date.now();
+        if (scanned === total || nowTs - lastEmitAt >= 60) {
+          lastEmitAt = nowTs;
+          const progress = Math.min(92, Math.round((scanned / total) * 92));
+          job.update({
+            scanned,
+            found: aliveHosts.size,
+            progress,
+          });
+        }
+      },
+      () => job.cancelled
+    );
 
     // Read real OS ARP/neighbor cache + multicast responses
     const [arpTable, mdnsMap, ssdpMap] = await Promise.all([
@@ -383,19 +511,23 @@ export class NetworkEngine {
       ssdpPromise,
     ]);
 
-    // Merge any hosts seen in ARP/mDNS/SSDP that are inside our subnet even if ICMP was firewalled
-    const targetSet = new Set(targets);
-    for (const [ip] of arpTable) {
-      if (targetSet.has(ip) && !aliveHosts.has(ip)) {
-        // Verify via quick TCP knock or trust fresh ARP entry
-        aliveHosts.set(ip, 5);
+    // Merge ARP-cached hosts ONLY if they belong to a directly attached local L2 subnet.
+    // Routed/VLAN CIDRs never assume ARP can reveal ICMP-blocking hosts (TCP probe handles those).
+    if (!job.cancelled) {
+      for (const [ip] of arpTable) {
+        const meta = targetMetaMap.get(ip);
+        if (meta?.isDirectlyAttached && targetSet.has(ip) && !aliveHosts.has(ip)) {
+          aliveHosts.set(ip, undefined);
+        }
       }
     }
 
     const now = new Date().toISOString();
     const discoveredDevices: WireDevice[] = [];
+    const localIpSet = new Set(
+      netInfo.interfaces.filter(i => i.status === 'Connected').map(i => i.ip).concat(netInfo.localIp)
+    );
 
-    // Enrich each live host with rDNS, NBNS (on full scan), MAC, OUI vendor, and ports (on full scan)
     const liveIps = Array.from(aliveHosts.keys()).sort((a, b) => {
       const pa = a.split('.').map(Number);
       const pb = b.split('.').map(Number);
@@ -405,26 +537,142 @@ export class NetworkEngine {
       return 0;
     });
 
-    await Promise.all(
-      liveIps.map(async ip => {
-        const latencyMs = aliveHosts.get(ip) ?? 1;
-        const isSelf = ip === netInfo.localIp;
+    if (job.cancelled) {
+      // Build partial device records quickly without blocking on port scans or deep enrichment
+      for (const ip of liveIps) {
+        const meta = targetMetaMap.get(ip);
+        const isDirectlyAttached = meta?.isDirectlyAttached ?? false;
+        const isRouted = !isDirectlyAttached;
+        const isSelf = localIpSet.has(ip);
         const mac = isSelf
           ? netInfo.primaryInterface?.mac || '00:00:00:00:00:00'
-          : arpTable.get(ip) || '—';
-        const hasRealMac = mac !== '—' && mac !== '00:00:00:00:00:00';
+          : isDirectlyAttached
+          ? arpTable.get(ip) || '—'
+          : '—';
+        const hasRealMac = !isRouted && mac !== '—' && mac !== '00:00:00:00:00:00';
+        const vendor = hasRealMac ? lookupVendor(mac) : isSelf ? 'This Device' : 'Unknown Vendor';
+        const matchingSubnet =
+          meta?.subnet ||
+          allSubnets.find(s => ipMatchesCidr(ip, s.cidr)) ||
+          resolvedSubnets.find(s => ipMatchesCidr(ip, s.cidr));
+
+        const stableId = isRouted
+          ? `dev-routed-${(matchingSubnet?.id || 'net').replace(/[^a-zA-Z0-9-]/g, '')}-${ip.replaceAll('.', '-')}`
+          : hasRealMac
+          ? `dev-${mac.replaceAll(':', '').toLowerCase()}`
+          : `dev-${ip.replaceAll('.', '-')}`;
+
+        discoveredDevices.push({
+          id: stableId,
+          name: isSelf ? `${os.hostname()} (This Device)` : ip,
+          hostname: isSelf ? os.hostname() : ip,
+          ip,
+          mac,
+          vendor,
+          type: isSelf ? 'Computer' : 'Unknown',
+          status: 'online',
+          isRandomizedMac: hasRealMac ? isRandomizedMac(mac) : false,
+          isLocalHost: isSelf,
+          isRouted,
+          trustStatus: isSelf || (netInfo.gateway && ip === netInfo.gateway) ? 'known' : 'unknown',
+          firstSeen: now,
+          lastSeen: now,
+          latencyMs: aliveHosts.get(ip),
+          os: isSelf ? `${os.type()} ${os.release()}` : undefined,
+          subnetId: matchingSubnet?.id,
+          subnetCidr: matchingSubnet?.cidr || scopeCidrs[0] || netInfo.subnet,
+          vlanId: matchingSubnet?.vlanId,
+          services: [],
+          evidence: [],
+          history: [
+            {
+              id: `h-disc-${Date.now()}-${ip}`,
+              timestamp: now,
+              type: 'discovered',
+              description: `Discovered on ${matchingSubnet?.cidr || scopeCidrs[0] || netInfo.subnet} (partial scan)`,
+            },
+          ],
+        });
+      }
+
+      // Cancelled scans NEVER mark any existing devices offline
+      const { newCount } = this.store.upsertDiscoveredDevices(discoveredDevices, false);
+      const durationMs = Date.now() - startedAt;
+      const finishedAt = new Date().toISOString();
+      const targetLabel =
+        target === 'all'
+          ? `${resolvedSubnets.length} enabled subnets`
+          : resolvedSubnets[0]?.cidr || scopeCidrs[0] || netInfo.subnet;
+
+      this.store.addEvent({
+        id: `evt-scan-cancel-${Date.now()}`,
+        timestamp: finishedAt,
+        type: 'scan',
+        title: 'scan cancelled',
+        details: `Scan cancelled at ${scanned}/${total} addresses on ${targetLabel} · ${discoveredDevices.length} partial hosts saved`,
+      });
+
+      const result: WireScanResult = {
+        scanId: job.snapshot.scanId,
+        type: job.snapshot.type,
+        target: targetLabel,
+        scannedAddresses: scanned,
+        totalAddresses: total,
+        devicesFound: discoveredDevices.length,
+        newDevices: newCount,
+        errors: 0,
+        durationMs,
+        timestamp: finishedAt,
+        cancelled: true,
+      };
+
+      if (this.activeScanId === job.snapshot.scanId) {
+        this.activeScanId = null;
+      }
+      job.update({
+        progress: Math.round((scanned / Math.max(1, total)) * 100),
+        scanned,
+        found: discoveredDevices.length,
+        done: true,
+        cancelled: true,
+        result,
+      });
+      return;
+    }
+
+    // Bounded per-host enrichment pool (default 32 hosts at once, 8 concurrent ports per host)
+    await runWithConcurrency(
+      liveIps,
+      ENRICHMENT_HOST_CONCURRENCY,
+      async ip => {
+        if (job.cancelled) return;
+        const meta = targetMetaMap.get(ip);
+        const isDirectlyAttached = meta?.isDirectlyAttached ?? false;
+        const isRouted = !isDirectlyAttached;
+        const latencyMs = aliveHosts.get(ip);
+        const isSelf = localIpSet.has(ip);
+        const mac = isSelf
+          ? netInfo.primaryInterface?.mac || '00:00:00:00:00:00'
+          : isDirectlyAttached
+          ? arpTable.get(ip) || '—'
+          : '—';
+        const hasRealMac = !isRouted && mac !== '—' && mac !== '00:00:00:00:00:00';
         const vendor = hasRealMac ? lookupVendor(mac) : isSelf ? 'This Device' : 'Unknown Vendor';
         const randomized = hasRealMac ? isRandomizedMac(mac) : false;
 
-        const evidence: DiscoveryEvidence[] = [
-          ...(mdnsMap.get(ip) || []),
-          ...(ssdpMap.get(ip) || []),
-        ];
+        // Only attribute mDNS/SSDP responses to hosts on directly attached subnets (never routed)
+        const evidence: DiscoveryEvidence[] = isDirectlyAttached
+          ? [...(mdnsMap.get(ip) || []), ...(ssdpMap.get(ip) || [])]
+          : [];
 
         const [rdns, nbnsEv, openServices] = await Promise.all([
           isSelf ? Promise.resolve(os.hostname()) : reverseDnsLookup(ip),
-          job.snapshot.type === 'full' && !isSelf ? queryNbns(ip, mac !== '—' ? mac : undefined, 350) : Promise.resolve([]),
-          job.snapshot.type === 'full' ? scanTcpPortsLive(ip) : Promise.resolve([]),
+          job.snapshot.type === 'full' && !isSelf && isDirectlyAttached
+            ? queryNbns(ip, mac !== '—' ? mac : undefined, 350)
+            : Promise.resolve([]),
+          job.snapshot.type === 'full'
+            ? scanTcpPortsLive(ip, PORT_SCAN_CONCURRENCY, job.abortController.signal)
+            : Promise.resolve([]),
         ]);
 
         evidence.push(...nbnsEv);
@@ -437,7 +685,7 @@ export class NetworkEngine {
           ? `${os.hostname()} (This Device)`
           : hostname
           ? hostname.replace(/\.local$/i, '')
-          : ip === netInfo.gateway
+          : isDirectlyAttached && netInfo.gateway && ip === netInfo.gateway
           ? `Gateway (${ip})`
           : vendor !== 'Unknown Vendor' && vendor !== 'Private / Randomized MAC'
           ? `${vendor.split(/[ ,]/)[0]} (${ip.split('.').pop()})`
@@ -445,7 +693,7 @@ export class NetworkEngine {
 
         const inferredType = inferDeviceType(
           ip,
-          netInfo.gateway,
+          isDirectlyAttached ? netInfo.gateway : '',
           netInfo.localIp,
           vendor,
           hostname,
@@ -453,14 +701,24 @@ export class NetworkEngine {
           openServices
         );
 
-        const stableId =
-          mac && mac !== '—' && mac !== '00:00:00:00:00:00'
-            ? `dev-${mac.replaceAll(':', '').toLowerCase()}`
-            : `dev-${ip.replaceAll('.', '-')}`;
-
         const matchingSubnet =
+          meta?.subnet ||
           allSubnets.find(s => ipMatchesCidr(ip, s.cidr)) ||
           resolvedSubnets.find(s => ipMatchesCidr(ip, s.cidr));
+
+        const stableId = isRouted
+          ? `dev-routed-${(matchingSubnet?.id || 'net').replace(/[^a-zA-Z0-9-]/g, '')}-${ip.replaceAll('.', '-')}`
+          : hasRealMac
+          ? `dev-${mac.replaceAll(':', '').toLowerCase()}`
+          : `dev-${ip.replaceAll('.', '-')}`;
+
+        const latencySuffix = isSelf
+          ? latencyMs !== undefined
+            ? `local, ${latencyMs}ms`
+            : 'local'
+          : latencyMs !== undefined
+          ? `${latencyMs}ms`
+          : 'ARP';
 
         discoveredDevices.push({
           id: stableId,
@@ -472,13 +730,15 @@ export class NetworkEngine {
           type: inferredType,
           status: 'online',
           isRandomizedMac: randomized,
-          trustStatus: isSelf || (netInfo.gateway && ip === netInfo.gateway) ? 'known' : 'unknown',
+          isLocalHost: isSelf,
+          isRouted,
+          trustStatus: isSelf || (isDirectlyAttached && netInfo.gateway && ip === netInfo.gateway) ? 'known' : 'unknown',
           firstSeen: now,
           lastSeen: now,
           latencyMs,
           os: isSelf ? `${os.type()} ${os.release()}` : undefined,
           subnetId: matchingSubnet?.id,
-          subnetCidr: matchingSubnet?.cidr || netInfo.subnet,
+          subnetCidr: matchingSubnet?.cidr || scopeCidrs[0] || netInfo.subnet,
           vlanId: matchingSubnet?.vlanId,
           services: openServices,
           evidence,
@@ -487,17 +747,20 @@ export class NetworkEngine {
               id: `h-disc-${Date.now()}-${ip}`,
               timestamp: now,
               type: 'discovered',
-              description: `Discovered on ${matchingSubnet?.cidr || netInfo.subnet} (${latencyMs}ms)`,
+              description: `Discovered on ${matchingSubnet?.cidr || scopeCidrs[0] || netInfo.subnet} (${latencySuffix})`,
             },
           ],
         });
-      })
+      },
+      () => job.cancelled
     );
 
     const { newCount } = this.store.upsertDiscoveredDevices(
       discoveredDevices,
-      true,
-      target === 'all' ? undefined : scopeCidrs
+      !job.cancelled,
+      target === 'all' ? undefined : scopeCidrs,
+      targetSet,
+      scannedSubnetIds.size > 0 ? scannedSubnetIds : undefined
     );
     const durationMs = Date.now() - startedAt;
     const finishedAt = new Date().toISOString();
@@ -510,14 +773,14 @@ export class NetworkEngine {
       }
     }
     if (resolvedSubnets.length === 0) {
-      const primarySub = allSubnets.find(s => s.cidr === netInfo.subnet);
+      const primarySub = allSubnets.find(s => s.cidr === netInfo.subnet || ipMatchesCidr(netInfo.localIp, s.cidr));
       if (primarySub) this.autoScanTimestamps.set(primarySub.id, finishedAt);
     }
 
     const targetLabel =
       target === 'all'
         ? `${resolvedSubnets.length} enabled subnets`
-        : resolvedSubnets[0]?.cidr || netInfo.subnet;
+        : resolvedSubnets[0]?.cidr || scopeCidrs[0] || netInfo.subnet;
 
     this.store.incrementScanCount();
     this.store.addEvent({
@@ -539,14 +802,18 @@ export class NetworkEngine {
       errors: 0,
       durationMs,
       timestamp: finishedAt,
+      cancelled: false,
     };
 
-    this.activeScanId = null;
+    if (this.activeScanId === job.snapshot.scanId) {
+      this.activeScanId = null;
+    }
     job.update({
       progress: 100,
       scanned: total,
       found: discoveredDevices.length,
       done: true,
+      cancelled: false,
       result,
     });
   }
@@ -564,7 +831,7 @@ export class NetworkEngine {
     const dev = this.store.getDevice(id);
     if (!dev) throw new Error(`Device ${id} not found`);
     if (dev.status === 'offline') return [];
-    const services = await scanTcpPortsLive(dev.ip);
+    const services = await scanTcpPortsLive(dev.ip, PORT_SCAN_CONCURRENCY);
     this.store.updateDeviceServices(id, services);
     return services;
   }

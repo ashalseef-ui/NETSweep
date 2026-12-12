@@ -382,7 +382,13 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
 
                     {/* Latency */}
                     <td className="py-2.5 px-3 font-mono text-right text-neutral-700 dark:text-neutral-300 tabular-nums whitespace-nowrap hidden sm:table-cell">
-                      {device.latencyMs !== undefined ? `${device.latencyMs} ms` : '—'}
+                      {device.isLocalHost
+                        ? device.latencyMs !== undefined
+                          ? `local (${device.latencyMs} ms)`
+                          : 'local'
+                        : device.latencyMs !== undefined
+                        ? `${device.latencyMs} ms`
+                        : '—'}
                     </td>
 
                     {/* Last Seen */}

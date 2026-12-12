@@ -138,26 +138,26 @@ export const TopBar: React.FC<TopBarProps> = ({ onToggleMobileMenu }) => {
 
         {/* Global Scan Action (Hidden when already on dedicated Scanner page) */}
         {activePage !== 'scanner' && (
-          <button
-            onClick={() => {
-              navigateTo('scanner');
-              startScan('quick');
-            }}
-            disabled={isScanning}
-            className="px-3.5 py-1.5 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-950 hover:bg-neutral-800 dark:hover:bg-white text-xs font-semibold rounded transition-colors shadow-xs flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            {isScanning ? (
-              <>
-                <RotateCw className="w-3.5 h-3.5 animate-spin" />
-                <span>Scanning... {scanProgress.progress}%</span>
-              </>
-            ) : (
-              <>
-                <Radar className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-600" />
-                <span>Scan</span>
-              </>
-            )}
-          </button>
+          isScanning ? (
+            <button
+              onClick={() => navigateTo('scanner')}
+              className="px-3.5 py-1.5 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-950 hover:bg-neutral-800 dark:hover:bg-white text-xs font-semibold rounded transition-colors shadow-xs flex items-center gap-2"
+            >
+              <RotateCw className="w-3.5 h-3.5 animate-spin text-emerald-500" />
+              <span>Scanning... {scanProgress.progress}%</span>
+            </button>
+          ) : (
+            <button
+              onClick={() => {
+                navigateTo('scanner');
+                startScan('quick');
+              }}
+              className="px-3.5 py-1.5 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-950 hover:bg-neutral-800 dark:hover:bg-white text-xs font-semibold rounded transition-colors shadow-xs flex items-center gap-2"
+            >
+              <Radar className="w-3.5 h-3.5 text-emerald-500 dark:text-emerald-600" />
+              <span>Scan</span>
+            </button>
+          )
         )}
       </div>
     </div>

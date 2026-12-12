@@ -8,11 +8,33 @@ import { AssetSummary } from '../types/asset';
 
 export type ScanProgressCallback = (progress: number, scanned: number, total: number, found: number) => void;
 
+export interface ActiveScanSnapshot {
+  scanId: string;
+  type: 'quick' | 'full';
+  target?: string;
+  progress: number;
+  scanned: number;
+  total: number;
+  found: number;
+  done: boolean;
+  cancelled?: boolean;
+  error?: string;
+  result?: ScanResult;
+}
+
 export interface NetworkService {
   getNetworkInfo(): Promise<NetworkInfo>;
   getDevices(): Promise<Device[]>;
   getDevice(id: string): Promise<Device | undefined>;
-  scanNetwork(type?: 'quick' | 'full', onProgress?: ScanProgressCallback, target?: string): Promise<ScanResult>;
+  scanNetwork(
+    type?: 'quick' | 'full',
+    onProgress?: ScanProgressCallback,
+    target?: string,
+    onScanStarted?: (scanId: string) => void
+  ): Promise<ScanResult>;
+  resumeScan?(scanId: string, onProgress?: ScanProgressCallback): Promise<ScanResult>;
+  getActiveScan?(): Promise<ActiveScanSnapshot | null>;
+  cancelScan?(scanId?: string): Promise<{ cancelled: boolean; scanId?: string }>;
   getEvents(): Promise<NetworkEvent[]>;
   getDeviceHistory(id: string): Promise<DeviceEvent[]>;
   updateDevice(id: string, updates: Partial<Device>): Promise<Device>;

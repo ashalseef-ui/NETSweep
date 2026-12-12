@@ -5,7 +5,7 @@ import { AppSettings, DatabaseStats, MaintenanceResult, PruneResult } from '../t
 import { CreateSubnetInput, SubnetRecord, UpdateSubnetInput } from '../types/subnet';
 import { NeighborSnapshot } from '../types/neighbor';
 import { AssetSummary } from '../types/asset';
-import { NetworkService, ScanProgressCallback } from './NetworkService';
+import { ActiveScanSnapshot, NetworkService, ScanProgressCallback } from './NetworkService';
 
 export interface EngineConnection {
   baseUrl: string;
@@ -163,47 +163,98 @@ export class HttpNetworkService implements NetworkService {
     return (await this.request<DeviceService[] | null>('POST', `/v1/devices/${encodeURIComponent(id)}/ports`)) ?? [];
   }
 
-  async scanNetwork(type: 'quick' | 'full' = 'quick', onProgress?: ScanProgressCallback, target = 'active'): Promise<ScanResult> {
+  async scanNetwork(
+    type: 'quick' | 'full' = 'quick',
+    onProgress?: ScanProgressCallback,
+    target = 'active',
+    onScanStarted?: (scanId: string) => void
+  ): Promise<ScanResult> {
     const { scanId } = await this.request<{ scanId: string }>('POST', '/v1/scans', { type, target });
+    onScanStarted?.(scanId);
+    return this.resumeScan(scanId, onProgress);
+  }
+
+  async getActiveScan(): Promise<ActiveScanSnapshot | null> {
+    return this.request<ActiveScanSnapshot | null>('GET', '/v1/scans/active');
+  }
+
+  async cancelScan(scanId?: string): Promise<{ cancelled: boolean; scanId?: string }> {
+    const path = scanId ? `/v1/scans/${encodeURIComponent(scanId)}/cancel` : '/v1/scans/cancel';
+    return this.request<{ cancelled: boolean; scanId?: string }>('POST', path);
+  }
+
+  async resumeScan(scanId: string, onProgress?: ScanProgressCallback): Promise<ScanResult> {
     const streamHeaders: Record<string, string> = { Accept: 'text/event-stream' };
     if (this.conn.token) {
       streamHeaders.Authorization = `Bearer ${this.conn.token}`;
     }
-    const res = await fetch(`${this.conn.baseUrl}/v1/scans/${encodeURIComponent(scanId)}/stream`, {
-      headers: streamHeaders,
-    }).catch(() => { throw new EngineError('NetWatch engine is not reachable. Restart the application.', 'unreachable'); });
-    if (!res.ok || !res.body) throw new EngineError(`Scan stream failed (HTTP ${res.status})`, 'internal', res.status);
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buf = '';
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      let sep: number;
-      while ((sep = buf.indexOf('\n\n')) >= 0) {
-        const frame = buf.slice(0, sep);
-        buf = buf.slice(sep + 2);
-        let event = 'message';
-        let data = '';
-        for (const line of frame.split('\n')) {
-          if (line.startsWith('event:')) event = line.slice(6).trim();
-          else if (line.startsWith('data:')) data += line.slice(5).trim();
+    const maxAttempts = 12;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await fetch(`${this.conn.baseUrl}/v1/scans/${encodeURIComponent(scanId)}/stream`, {
+          headers: streamHeaders,
+        });
+        if (!res.ok || !res.body) {
+          throw new EngineError(`Scan stream failed (HTTP ${res.status})`, 'internal', res.status);
         }
-        if (!data) continue; // keep-alive comment
-        const payload = JSON.parse(data);
-        if (event === 'progress') {
-          onProgress?.(payload.progress, payload.scanned, payload.total, payload.found);
-        } else if (event === 'done') {
-          reader.cancel().catch(() => {});
-          return toScanResult(payload as WireScanResult);
-        } else if (event === 'scan-error') {
-          throw new EngineError(payload.message || 'Network scan failed', 'scan_failed');
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          let sep: number;
+          while ((sep = buf.indexOf('\n\n')) >= 0) {
+            const frame = buf.slice(0, sep);
+            buf = buf.slice(sep + 2);
+            let event = 'message';
+            let data = '';
+            for (const line of frame.split('\n')) {
+              if (line.startsWith('event:')) event = line.slice(6).trim();
+              else if (line.startsWith('data:')) data += line.slice(5).trim();
+            }
+            if (!data) continue;
+            const payload = JSON.parse(data);
+            if (event === 'progress') {
+              onProgress?.(payload.progress, payload.scanned, payload.total, payload.found);
+            } else if (event === 'done') {
+              reader.cancel().catch(() => {});
+              return toScanResult(payload as WireScanResult);
+            } else if (event === 'scan-error') {
+              throw new EngineError(payload.message || 'Network scan failed', 'scan_failed');
+            }
+          }
+        }
+      } catch (err) {
+        if (err instanceof EngineError && err.code === 'scan_failed') {
+          throw err;
         }
       }
+
+      // SSE dropped before completion — check snapshot & reconnect cleanly while server continues
+      try {
+        const snap = await this.request<ActiveScanSnapshot>('GET', `/v1/scans/${encodeURIComponent(scanId)}`);
+        if (snap.done && snap.error) {
+          throw new EngineError(snap.error, 'scan_failed');
+        }
+        if (snap.done && snap.result) {
+          onProgress?.(snap.progress, snap.scanned, snap.total, snap.found);
+          return toScanResult(snap.result as WireScanResult);
+        }
+        onProgress?.(snap.progress, snap.scanned, snap.total, snap.found);
+      } catch (err) {
+        if (err instanceof EngineError && (err.code === 'scan_failed' || err.status === 404)) {
+          throw err;
+        }
+      }
+
+      await new Promise(resolve => setTimeout(resolve, Math.min(2000, 400 + attempt * 250)));
     }
-    throw new EngineError('Scan stream ended unexpectedly', 'internal');
+
+    throw new EngineError('Lost connection to scan stream after reconnect attempts.', 'unreachable');
   }
 
   async clearHistory(): Promise<void> {

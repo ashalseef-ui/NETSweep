@@ -107,29 +107,54 @@ export class LedgerStore {
   public upsertDiscoveredDevices(
     discovered: WireDevice[],
     markMissingOffline: boolean,
-    scopeCidrs?: string[]
+    scopeCidrs?: string[],
+    scannedTargets?: Set<string>,
+    scannedSubnetIds?: Set<string>
   ): { newCount: number; transitions: WireEvent[] } {
     const now = new Date().toISOString();
     const transitions: WireEvent[] = [];
     let newCount = 0;
 
-    const byKey = new Map<string, number>();
+    // Separate identity indexes:
+    // - Directly attached L2 devices match by MAC (if real) or IP
+    // - Routed devices match strictly by IP + subnetId (never by shared gateway MAC)
+    const localByMac = new Map<string, number>();
+    const localByIp = new Map<string, number>();
+    const routedByIpSubnet = new Map<string, number>();
+    const legacyRoutedCandidateByIp = new Map<string, number>();
+
     this.state.devices.forEach((d, idx) => {
-      if (d.mac && d.mac !== '00:00:00:00:00:00' && d.mac !== '—') {
-        byKey.set(`mac:${d.mac}`, idx);
+      if (d.isRouted) {
+        routedByIpSubnet.set(`${d.ip}::${d.subnetId || ''}`, idx);
+      } else {
+        if (d.mac && d.mac !== '00:00:00:00:00:00' && d.mac !== '—') {
+          localByMac.set(`mac:${d.mac}`, idx);
+        }
+        localByIp.set(`ip:${d.ip}`, idx);
+        if (d.mac === '—' || !d.mac) {
+          legacyRoutedCandidateByIp.set(`${d.ip}::${d.subnetId || ''}`, idx);
+        }
       }
-      byKey.set(`ip:${d.ip}`, idx);
     });
 
-    const seenIndices = new Set<number>();
+    const discoveredRecordIds = new Set<string>();
 
     for (const host of discovered) {
-      const macKey = host.mac && host.mac !== '00:00:00:00:00:00' && host.mac !== '—' ? `mac:${host.mac}` : '';
-      const existingIdx = (macKey ? byKey.get(macKey) : undefined) ?? byKey.get(`ip:${host.ip}`);
+      let existingIdx: number | undefined;
+      if (host.isRouted) {
+        const key = `${host.ip}::${host.subnetId || ''}`;
+        existingIdx = routedByIpSubnet.get(key) ?? legacyRoutedCandidateByIp.get(key);
+      } else {
+        const macKey =
+          host.mac && host.mac !== '00:00:00:00:00:00' && host.mac !== '—'
+            ? `mac:${host.mac}`
+            : '';
+        existingIdx = (macKey ? localByMac.get(macKey) : undefined) ?? localByIp.get(`ip:${host.ip}`);
+      }
 
       if (existingIdx !== undefined) {
-        seenIndices.add(existingIdx);
         const prev = this.state.devices[existingIdx];
+        discoveredRecordIds.add(prev.id);
         const wasOffline = prev.status === 'offline';
 
         // Merge evidence without duplicates
@@ -138,12 +163,20 @@ export class LedgerStore {
         );
 
         const nextHistory = [...(prev.history || [])];
+        const latencyLabel = host.isLocalHost
+          ? host.latencyMs !== undefined
+            ? `local, ${host.latencyMs}ms`
+            : 'local'
+          : host.latencyMs !== undefined
+          ? `${host.latencyMs}ms`
+          : 'ok';
+
         if (wasOffline) {
           nextHistory.unshift({
             id: `h-on-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             timestamp: now,
             type: 'online',
-            description: `Came online (${host.latencyMs ?? 1}ms)`,
+            description: `Came online (${latencyLabel})`,
           });
           transitions.push({
             id: `evt-on-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -153,8 +186,8 @@ export class LedgerStore {
             deviceName: prev.customAlias || host.name || prev.name,
             deviceId: prev.id,
             ip: host.ip,
-            mac: host.mac !== '—' ? host.mac : prev.mac,
-            details: `Responded on subnet (latency: ${host.latencyMs ?? 1}ms)`,
+            mac: host.isRouted ? '—' : host.mac !== '—' ? host.mac : prev.mac,
+            details: `Responded on subnet (${latencyLabel})`,
           });
         }
         if (prev.ip !== host.ip) {
@@ -172,10 +205,12 @@ export class LedgerStore {
           name: prev.name === prev.ip && host.name !== host.ip ? host.name : prev.name,
           hostname: host.hostname || prev.hostname,
           ip: host.ip,
-          mac: host.mac && host.mac !== '—' ? host.mac : prev.mac,
+          mac: host.isRouted ? '—' : host.mac && host.mac !== '—' ? host.mac : prev.mac,
           vendor: host.vendor && host.vendor !== 'Unknown Vendor' ? host.vendor : prev.vendor,
           type: prev.type === 'Unknown' ? host.type : prev.type,
           status: 'online',
+          isLocalHost: host.isLocalHost ?? prev.isLocalHost,
+          isRouted: host.isRouted ?? prev.isRouted,
           lastSeen: now,
           latencyMs: host.latencyMs,
           subnetId: host.subnetId ?? prev.subnetId,
@@ -193,6 +228,7 @@ export class LedgerStore {
           firstSeen: now,
           lastSeen: now,
         };
+        discoveredRecordIds.add(created.id);
         this.state.devices.unshift(created);
         transitions.push({
           id: `evt-new-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -209,17 +245,20 @@ export class LedgerStore {
     }
 
     if (markMissingOffline) {
-      // Note: newly unshifted devices are at front; track by ID instead of index after unshift
-      const discoveredIds = new Set(
-        discovered.map(d => d.mac && d.mac !== '—' ? d.mac : d.ip)
-      );
       this.state.devices = this.state.devices.map(d => {
-        const key = d.mac && d.mac !== '—' ? d.mac : d.ip;
-        if (discoveredIds.has(key) || discoveredIds.has(d.ip)) {
+        if (discoveredRecordIds.has(d.id)) {
           return d;
         }
-        // If scoped to specific CIDRs, don't mark devices on other subnets offline
+        // Only mark devices offline if their IP was actually in the scanned target set
+        // (e.g. a /16 interface scoped to a local /24 slice never marks hosts outside that /24 offline)
+        if (scannedTargets && scannedTargets.size > 0 && !scannedTargets.has(d.ip)) {
+          return d;
+        }
+        // Also enforce CIDR & routed subnetId scoping when provided
         if (scopeCidrs && scopeCidrs.length > 0 && !scopeCidrs.some(cidr => ipMatchesCidr(d.ip, cidr))) {
+          return d;
+        }
+        if (scannedSubnetIds && scannedSubnetIds.size > 0 && d.isRouted && d.subnetId && !scannedSubnetIds.has(d.subnetId)) {
           return d;
         }
         if (d.status === 'online') {
