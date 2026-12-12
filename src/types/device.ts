@@ -43,6 +43,23 @@ export interface DiscoveryEvidence {
   lastSeen?: string;
 }
 
+export interface DeviceAssetInfo {
+  assetTag?: string;
+  owner?: string;
+  department?: string;
+  location?: string;
+  rack?: string;
+  switchPort?: string;
+  serialNumber?: string;
+  model?: string;
+  criticality?: 'critical' | 'high' | 'standard' | 'low';
+  ipAssignment?: 'dhcp' | 'static' | 'reserved';
+  purchaseDate?: string;
+  warrantyExpiry?: string;
+  auditStatus?: 'verified' | 'pending' | 'flagged';
+  vlanId?: string;
+}
+
 export interface Device {
   id: string;
   name: string;
@@ -64,6 +81,10 @@ export interface Device {
   latencyMs?: number;
   os?: string;
   notes?: string;
+  subnetId?: string;
+  subnetCidr?: string;
+  vlanId?: string;
+  asset?: DeviceAssetInfo;
   services?: DeviceService[];
   history?: DeviceEvent[];
   evidence?: DiscoveryEvidence[];

@@ -74,10 +74,14 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
       result = result.filter(
         d =>
           d.name.toLowerCase().includes(q) ||
+          (d.customAlias || '').toLowerCase().includes(q) ||
           d.hostname.toLowerCase().includes(q) ||
           d.ip.toLowerCase().includes(q) ||
           d.mac.toLowerCase().includes(q) ||
-          d.vendor.toLowerCase().includes(q)
+          d.vendor.toLowerCase().includes(q) ||
+          (d.subnetCidr || '').toLowerCase().includes(q) ||
+          (d.asset?.assetTag || '').toLowerCase().includes(q) ||
+          (d.asset?.owner || '').toLowerCase().includes(q)
       );
     }
 

@@ -15,19 +15,19 @@ import {
 export const Scanner: React.FC = () => {
   const {
     networkInfo,
-    devices,
+    subnets,
     isScanning,
     scanProgress,
     lastScanResult,
     startScan,
     navigateTo,
-    selectDevice
   } = useNetwork();
 
   const [scanType, setScanType] = useState<'quick' | 'full'>('quick');
+  const [scanTarget, setScanTarget] = useState<string>('active');
 
   const handleStartScan = () => {
-    startScan(scanType);
+    startScan(scanType, scanTarget);
   };
 
   return (
@@ -121,10 +121,35 @@ export const Scanner: React.FC = () => {
                 Full Discovery & Inspection
               </div>
               <div className="text-neutral-500 text-[11px] mt-0.5 leading-relaxed">
-                Deep fingerprinting, DNS reverse-lookups, mDNS Bonjour broadcast, and standard service checks.
+                Deep fingerprinting, DNS reverse-lookups, mDNS, SSDP, NetBIOS, and open TCP service checks.
               </div>
             </div>
           </label>
+        </div>
+
+        <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div>
+            <div className="font-semibold text-neutral-800 dark:text-neutral-200">Target Subnet Scope</div>
+            <div className="text-[11px] text-neutral-400">
+              Unthrottled concurrent sweep across your active LAN or configured VLANs
+            </div>
+          </div>
+          <select
+            value={scanTarget}
+            onChange={e => setScanTarget(e.target.value)}
+            disabled={isScanning}
+            className="bg-white dark:bg-neutral-800 text-xs border border-neutral-300 dark:border-neutral-700 rounded px-2.5 py-1.5 text-neutral-800 dark:text-neutral-200 font-mono"
+          >
+            <option value="active">Active Host Subnet ({networkInfo?.subnet || 'Auto'})</option>
+            {subnets.length > 0 && (
+              <option value="all">All Enabled Subnets ({subnets.filter(s => s.scanEnabled).length})</option>
+            )}
+            {subnets.map(s => (
+              <option key={s.id} value={s.id}>
+                {s.name} — {s.cidr}{s.vlanId ? ` (VLAN ${s.vlanId})` : ''}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 

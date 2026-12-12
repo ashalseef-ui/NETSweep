@@ -37,7 +37,13 @@ export const TopBar: React.FC<TopBarProps> = ({ onToggleMobileMenu }) => {
       case 'device-details':
         return 'Device Inspector';
       case 'network':
-        return 'Subnet & Interfaces';
+        return 'Topology & Interfaces';
+      case 'subnets':
+        return 'Subnets & VLAN IPAM';
+      case 'neighbors':
+        return 'Neighbor Devices';
+      case 'assets':
+        return 'IT Asset Management';
       case 'scanner':
         return 'Network Scanner';
       case 'events':

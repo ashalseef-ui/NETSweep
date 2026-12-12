@@ -2,18 +2,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type {
+  AssetSummary,
   DatabaseStats,
   DevicePatch,
   DeviceService,
   MaintenanceResult,
   Settings,
+  SubnetRecord,
   WireDevice,
   WireEvent,
 } from './types.ts';
+import { computeAssetSummary, sanitizeAssetPatch } from './assets.ts';
+import { ipMatchesCidr, parseCidr } from './subnets.ts';
 
 interface LedgerState {
   devices: WireDevice[];
   events: WireEvent[];
+  subnets: SubnetRecord[];
   settings: Settings;
   scanCount: number;
 }
@@ -61,6 +66,7 @@ export class LedgerStore {
           return {
             devices: parsed.devices,
             events: parsed.events,
+            subnets: Array.isArray(parsed.subnets) ? parsed.subnets : [],
             settings: { ...defaultSettings(), ...(parsed.settings || {}) },
             scanCount: typeof parsed.scanCount === 'number' ? parsed.scanCount : 0,
           };
@@ -72,6 +78,7 @@ export class LedgerStore {
     const empty: LedgerState = {
       devices: [],
       events: [],
+      subnets: [],
       settings: defaultSettings(),
       scanCount: 0,
     };
@@ -99,7 +106,8 @@ export class LedgerStore {
 
   public upsertDiscoveredDevices(
     discovered: WireDevice[],
-    markMissingOffline: boolean
+    markMissingOffline: boolean,
+    scopeCidrs?: string[]
   ): { newCount: number; transitions: WireEvent[] } {
     const now = new Date().toISOString();
     const transitions: WireEvent[] = [];
@@ -158,7 +166,7 @@ export class LedgerStore {
           });
         }
 
-        // Preserve user customAlias, type if user edited, trustStatus, notes
+        // Preserve user customAlias, type if user edited, trustStatus, notes, and asset fields
         this.state.devices[existingIdx] = {
           ...prev,
           name: prev.name === prev.ip && host.name !== host.ip ? host.name : prev.name,
@@ -170,6 +178,9 @@ export class LedgerStore {
           status: 'online',
           lastSeen: now,
           latencyMs: host.latencyMs,
+          subnetId: host.subnetId ?? prev.subnetId,
+          subnetCidr: host.subnetCidr ?? prev.subnetCidr,
+          vlanId: prev.vlanId ?? host.vlanId,
           services: host.services && host.services.length > 0 ? host.services : prev.services,
           evidence: mergedEvidence,
           history: nextHistory.slice(0, 50),
@@ -205,6 +216,10 @@ export class LedgerStore {
       this.state.devices = this.state.devices.map(d => {
         const key = d.mac && d.mac !== '—' ? d.mac : d.ip;
         if (discoveredIds.has(key) || discoveredIds.has(d.ip)) {
+          return d;
+        }
+        // If scoped to specific CIDRs, don't mark devices on other subnets offline
+        if (scopeCidrs && scopeCidrs.length > 0 && !scopeCidrs.some(cidr => ipMatchesCidr(d.ip, cidr))) {
           return d;
         }
         if (d.status === 'online') {
@@ -266,6 +281,22 @@ export class LedgerStore {
     }
     if (patch.type !== undefined) {
       updated.type = patch.type;
+    }
+    if (patch.subnetId !== undefined) {
+      updated.subnetId = patch.subnetId === '' ? undefined : patch.subnetId;
+    }
+    if (patch.subnetCidr !== undefined) {
+      updated.subnetCidr = patch.subnetCidr === '' ? undefined : patch.subnetCidr;
+    }
+    if (patch.vlanId !== undefined) {
+      updated.vlanId = patch.vlanId === '' ? undefined : patch.vlanId;
+    }
+    if (patch.asset !== undefined) {
+      const cleaned = sanitizeAssetPatch({ ...(current.asset || {}), ...patch.asset });
+      updated.asset = cleaned;
+      if (cleaned?.vlanId) {
+        updated.vlanId = cleaned.vlanId;
+      }
     }
 
     this.state.devices[idx] = updated;
@@ -362,6 +393,79 @@ export class LedgerStore {
     return { ...this.state.settings };
   }
 
+  public getCustomSubnets(): SubnetRecord[] {
+    return this.state.subnets.map(s => ({ ...s }));
+  }
+
+  public addCustomSubnet(input: {
+    name: string;
+    cidr: string;
+    vlanId?: string;
+    gateway?: string;
+    description?: string;
+    scanEnabled?: boolean;
+  }): SubnetRecord {
+    const parsed = parseCidr(input.cidr);
+    if (this.state.subnets.some(s => s.cidr === parsed.cidr)) {
+      throw new Error(`Subnet ${parsed.cidr} already exists in configured subnets.`);
+    }
+    const now = new Date().toISOString();
+    const record: SubnetRecord = {
+      id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: input.name.trim() || `Subnet ${parsed.cidr}`,
+      cidr: parsed.cidr,
+      vlanId: input.vlanId?.trim() || undefined,
+      gateway: input.gateway?.trim() || undefined,
+      description: input.description?.trim() || undefined,
+      source: 'custom',
+      scanEnabled: input.scanEnabled !== false,
+      totalHosts: parsed.totalHosts,
+    };
+    this.state.subnets.push(record);
+    this.addEvent({
+      id: `evt-sub-${Date.now()}`,
+      timestamp: now,
+      type: 'subnet_added',
+      title: 'Subnet configured',
+      details: `${record.name} (${record.cidr}${record.vlanId ? ` · VLAN ${record.vlanId}` : ''})`,
+    });
+    this.persist();
+    return { ...record };
+  }
+
+  public updateCustomSubnet(
+    id: string,
+    patch: Partial<Pick<SubnetRecord, 'name' | 'vlanId' | 'gateway' | 'description' | 'scanEnabled' | 'lastScannedAt'>>
+  ): SubnetRecord | undefined {
+    const idx = this.state.subnets.findIndex(s => s.id === id);
+    if (idx === -1) return undefined;
+    const prev = this.state.subnets[idx];
+    const next: SubnetRecord = {
+      ...prev,
+      name: patch.name !== undefined ? patch.name.trim() || prev.name : prev.name,
+      vlanId: patch.vlanId !== undefined ? patch.vlanId.trim() || undefined : prev.vlanId,
+      gateway: patch.gateway !== undefined ? patch.gateway.trim() || undefined : prev.gateway,
+      description: patch.description !== undefined ? patch.description.trim() || undefined : prev.description,
+      scanEnabled: patch.scanEnabled !== undefined ? patch.scanEnabled : prev.scanEnabled,
+      lastScannedAt: patch.lastScannedAt !== undefined ? patch.lastScannedAt : prev.lastScannedAt,
+    };
+    this.state.subnets[idx] = next;
+    this.persist();
+    return { ...next };
+  }
+
+  public removeCustomSubnet(id: string): boolean {
+    const before = this.state.subnets.length;
+    this.state.subnets = this.state.subnets.filter(s => s.id !== id);
+    if (this.state.subnets.length === before) return false;
+    this.persist();
+    return true;
+  }
+
+  public getAssetSummary(): AssetSummary {
+    return computeAssetSummary(this.state.devices);
+  }
+
   public getDatabaseStats(): DatabaseStats {
     let fileSizeBytes = 0;
     try {
@@ -377,6 +481,7 @@ export class LedgerStore {
       deviceCount: this.state.devices.length,
       eventCount: this.state.events.length,
       scanCount: this.state.scanCount,
+      subnetCount: this.state.subnets.length,
       walEnabled: true,
     };
   }

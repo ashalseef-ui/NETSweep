@@ -19,7 +19,8 @@ import {
   Copy,
   AlertTriangle
 } from 'lucide-react';
-import { TrustStatus, DeviceType } from '../types/device';
+import { TrustStatus, DeviceType, DeviceAssetInfo } from '../types/device';
+import { AssetEditPanel } from '../components/assets/AssetEditPanel';
 
 const DEVICE_TYPE_OPTIONS: { type: DeviceType; label: string }[] = [
   { type: 'Computer', label: 'Computer / PC' },
@@ -663,6 +664,14 @@ export const DeviceDetails: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Modular IT Asset Management Panel */}
+      <AssetEditPanel
+        device={selectedDevice}
+        onSave={async (asset: DeviceAssetInfo, vlanId?: string) => {
+          await updateDevice(selectedDevice.id, { asset, vlanId });
+        }}
+      />
 
       {/* Identification Evidence (Multi-Protocol Discovery) */}
       <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-md p-4 space-y-4 transition-colors">

@@ -2,6 +2,9 @@ import { Device, DeviceEvent, DeviceService } from '../types/device';
 import { NetworkInfo, ScanResult } from '../types/network';
 import { NetworkEvent } from '../types/events';
 import { AppSettings, DatabaseStats, MaintenanceResult, PruneResult } from '../types/settings';
+import { CreateSubnetInput, SubnetRecord, UpdateSubnetInput } from '../types/subnet';
+import { NeighborSnapshot } from '../types/neighbor';
+import { AssetSummary } from '../types/asset';
 import { NetworkService, ScanProgressCallback } from './NetworkService';
 
 export interface EngineConnection {
@@ -137,6 +140,10 @@ export class HttpNetworkService implements NetworkService {
     if ('isNew' in updates) patch.isNew = !!updates.isNew;
     if ('trustStatus' in updates) patch.trustStatus = updates.trustStatus;
     if ('type' in updates && updates.type) patch.type = updates.type;
+    if ('subnetId' in updates) patch.subnetId = updates.subnetId ?? '';
+    if ('subnetCidr' in updates) patch.subnetCidr = updates.subnetCidr ?? '';
+    if ('vlanId' in updates) patch.vlanId = updates.vlanId ?? '';
+    if ('asset' in updates) patch.asset = updates.asset ?? {};
     return toDevice(await this.request<WireDevice>('PATCH', `/v1/devices/${encodeURIComponent(id)}`, patch));
   }
 
@@ -156,8 +163,8 @@ export class HttpNetworkService implements NetworkService {
     return (await this.request<DeviceService[] | null>('POST', `/v1/devices/${encodeURIComponent(id)}/ports`)) ?? [];
   }
 
-  async scanNetwork(type: 'quick' | 'full' = 'quick', onProgress?: ScanProgressCallback): Promise<ScanResult> {
-    const { scanId } = await this.request<{ scanId: string }>('POST', '/v1/scans', { type });
+  async scanNetwork(type: 'quick' | 'full' = 'quick', onProgress?: ScanProgressCallback, target = 'active'): Promise<ScanResult> {
+    const { scanId } = await this.request<{ scanId: string }>('POST', '/v1/scans', { type, target });
     const streamHeaders: Record<string, string> = { Accept: 'text/event-stream' };
     if (this.conn.token) {
       streamHeaders.Authorization = `Bearer ${this.conn.token}`;
@@ -225,6 +232,34 @@ export class HttpNetworkService implements NetworkService {
 
   async integrityCheck(): Promise<MaintenanceResult> {
     return this.request<MaintenanceResult>('POST', '/v1/data/integrity');
+  }
+
+  async getSubnets(): Promise<SubnetRecord[]> {
+    return this.request<SubnetRecord[]>('GET', '/v1/subnets');
+  }
+
+  async createSubnet(input: CreateSubnetInput): Promise<SubnetRecord> {
+    return this.request<SubnetRecord>('POST', '/v1/subnets', input);
+  }
+
+  async updateSubnet(id: string, updates: UpdateSubnetInput): Promise<SubnetRecord> {
+    return this.request<SubnetRecord>('PATCH', `/v1/subnets/${encodeURIComponent(id)}`, updates);
+  }
+
+  async deleteSubnet(id: string): Promise<void> {
+    await this.request('DELETE', `/v1/subnets/${encodeURIComponent(id)}`);
+  }
+
+  async getNeighbors(): Promise<NeighborSnapshot> {
+    return this.request<NeighborSnapshot>('GET', '/v1/neighbors');
+  }
+
+  async getAssetSummary(): Promise<AssetSummary> {
+    return this.request<AssetSummary>('GET', '/v1/assets/summary');
+  }
+
+  getAssetsExportUrl(format: 'csv' | 'json'): string {
+    return `${this.conn.baseUrl}/v1/assets/export?format=${format}`;
   }
 
   async pruneEvents(olderThanDays = 30): Promise<PruneResult> {

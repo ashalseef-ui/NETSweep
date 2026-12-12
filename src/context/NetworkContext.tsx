@@ -2,6 +2,9 @@ import React, { createContext, useContext, useEffect, useState, useCallback } fr
 import { Device, DeviceService } from '../types/device';
 import { NetworkInfo, ScanResult } from '../types/network';
 import { NetworkEvent } from '../types/events';
+import { CreateSubnetInput, SubnetRecord, UpdateSubnetInput } from '../types/subnet';
+import { NeighborSnapshot } from '../types/neighbor';
+import { AssetSummary } from '../types/asset';
 import { NetworkService } from '../services/NetworkService';
 import { HttpNetworkService } from '../services/HttpNetworkService';
 
@@ -10,6 +13,9 @@ export type AppPage =
   | 'devices'
   | 'device-details'
   | 'network'
+  | 'subnets'
+  | 'neighbors'
+  | 'assets'
   | 'scanner'
   | 'events'
   | 'settings';
@@ -26,6 +32,9 @@ interface NetworkContextType {
   devices: Device[];
   networkInfo: NetworkInfo | null;
   events: NetworkEvent[];
+  subnets: SubnetRecord[];
+  neighbors: NeighborSnapshot | null;
+  assetSummary: AssetSummary | null;
   selectedDevice: Device | null;
   selectedDeviceId: string | null;
   activePage: AppPage;
@@ -37,8 +46,13 @@ interface NetworkContextType {
 
   navigateTo: (page: AppPage, deviceId?: string) => void;
   selectDevice: (id: string | null) => void;
-  startScan: (type?: 'quick' | 'full') => Promise<ScanResult | null>;
+  startScan: (type?: 'quick' | 'full', target?: string) => Promise<ScanResult | null>;
   refresh: () => Promise<void>;
+  refreshSubnets: () => Promise<void>;
+  createSubnet: (input: CreateSubnetInput) => Promise<SubnetRecord>;
+  updateSubnet: (id: string, updates: UpdateSubnetInput) => Promise<void>;
+  deleteSubnet: (id: string) => Promise<void>;
+  refreshNeighbors: () => Promise<void>;
   updateDevice: (id: string, updates: Partial<Device>) => Promise<void>;
   mergeDevices: (targetId: string, sourceId: string) => Promise<void>;
   pingDevice: (ip: string) => Promise<{ success: boolean; latencyMs: number }>;
@@ -58,6 +72,9 @@ export const NetworkProvider: React.FC<{
   const [devices, setDevices] = useState<Device[]>([]);
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
   const [events, setEvents] = useState<NetworkEvent[]>([]);
+  const [subnets, setSubnets] = useState<SubnetRecord[]>([]);
+  const [neighbors, setNeighbors] = useState<NeighborSnapshot | null>(null);
+  const [assetSummary, setAssetSummary] = useState<AssetSummary | null>(null);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
   const [activePage, setActivePage] = useState<AppPage>('dashboard');
   const [isScanning, setIsScanning] = useState<boolean>(false);
@@ -74,14 +91,20 @@ export const NetworkProvider: React.FC<{
   const loadData = useCallback(async () => {
     try {
       setError(null);
-      const [devs, net, evts] = await Promise.all([
+      const [devs, net, evts, subs, nbrs, assets] = await Promise.all([
         service.getDevices(),
         service.getNetworkInfo(),
-        service.getEvents()
+        service.getEvents(),
+        service.getSubnets ? service.getSubnets().catch(() => []) : Promise.resolve([]),
+        service.getNeighbors ? service.getNeighbors().catch(() => null) : Promise.resolve(null),
+        service.getAssetSummary ? service.getAssetSummary().catch(() => null) : Promise.resolve(null),
       ]);
       setDevices(devs);
       setNetworkInfo(net);
       setEvents(evts);
+      setSubnets(subs);
+      setNeighbors(nbrs);
+      setAssetSummary(assets);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to query local network state';
       setError(message);
@@ -111,25 +134,35 @@ export const NetworkProvider: React.FC<{
   }, []);
 
   const startScan = useCallback(
-    async (type: 'quick' | 'full' = 'quick'): Promise<ScanResult | null> => {
+    async (type: 'quick' | 'full' = 'quick', target = 'active'): Promise<ScanResult | null> => {
       if (isScanning) return null;
       setIsScanning(true);
       setError(null);
       setScanProgress({ progress: 0, scanned: 0, total: networkInfo?.totalAddresses || 254, found: 0 });
 
       try {
-        const result = await service.scanNetwork(type, (progress, scanned, total, found) => {
-          setScanProgress({ progress, scanned, total, found });
-        });
+        const result = await service.scanNetwork(
+          type,
+          (progress, scanned, total, found) => {
+            setScanProgress({ progress, scanned, total, found });
+          },
+          target
+        );
         setLastScanResult(result);
-        const [devs, net, evts] = await Promise.all([
+        const [devs, net, evts, subs, nbrs, assets] = await Promise.all([
           service.getDevices(),
           service.getNetworkInfo(),
-          service.getEvents()
+          service.getEvents(),
+          service.getSubnets ? service.getSubnets().catch(() => []) : Promise.resolve([]),
+          service.getNeighbors ? service.getNeighbors().catch(() => null) : Promise.resolve(null),
+          service.getAssetSummary ? service.getAssetSummary().catch(() => null) : Promise.resolve(null),
         ]);
         setDevices(devs);
         setNetworkInfo(net);
         setEvents(evts);
+        setSubnets(subs);
+        setNeighbors(nbrs);
+        setAssetSummary(assets);
         return result;
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : 'Network scan encountered an error';
@@ -147,11 +180,63 @@ export const NetworkProvider: React.FC<{
     await loadData();
   }, [loadData]);
 
+  const refreshSubnets = useCallback(async () => {
+    if (!service.getSubnets) return;
+    const list = await service.getSubnets();
+    setSubnets(list);
+  }, [service]);
+
+  const createSubnet = useCallback(
+    async (input: CreateSubnetInput): Promise<SubnetRecord> => {
+      if (!service.createSubnet) throw new Error('Subnets API unavailable');
+      const created = await service.createSubnet(input);
+      const [subs, evts] = await Promise.all([
+        service.getSubnets ? service.getSubnets() : Promise.resolve([]),
+        service.getEvents(),
+      ]);
+      setSubnets(subs);
+      setEvents(evts);
+      return created;
+    },
+    [service]
+  );
+
+  const updateSubnet = useCallback(
+    async (id: string, updates: UpdateSubnetInput) => {
+      if (!service.updateSubnet) return;
+      await service.updateSubnet(id, updates);
+      if (service.getSubnets) {
+        setSubnets(await service.getSubnets());
+      }
+    },
+    [service]
+  );
+
+  const deleteSubnet = useCallback(
+    async (id: string) => {
+      if (!service.deleteSubnet) return;
+      await service.deleteSubnet(id);
+      if (service.getSubnets) {
+        setSubnets(await service.getSubnets());
+      }
+    },
+    [service]
+  );
+
+  const refreshNeighbors = useCallback(async () => {
+    if (!service.getNeighbors) return;
+    const snap = await service.getNeighbors();
+    setNeighbors(snap);
+  }, [service]);
+
   const updateDevice = useCallback(
     async (id: string, updates: Partial<Device>) => {
       try {
         const updated = await service.updateDevice(id, updates);
         setDevices(prev => prev.map(d => (d.id === id ? updated : d)));
+        if (service.getAssetSummary) {
+          service.getAssetSummary().then(setAssetSummary).catch(() => {});
+        }
       } catch (err: unknown) {
         console.error('Failed to update device', err);
       }
@@ -215,6 +300,9 @@ export const NetworkProvider: React.FC<{
         devices,
         networkInfo,
         events,
+        subnets,
+        neighbors,
+        assetSummary,
         selectedDevice,
         selectedDeviceId,
         activePage,
@@ -227,6 +315,11 @@ export const NetworkProvider: React.FC<{
         selectDevice,
         startScan,
         refresh,
+        refreshSubnets,
+        createSubnet,
+        updateSubnet,
+        deleteSubnet,
+        refreshNeighbors,
         updateDevice,
         mergeDevices,
         pingDevice,

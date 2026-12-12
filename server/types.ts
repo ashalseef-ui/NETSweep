@@ -41,6 +41,23 @@ export interface DiscoveryEvidence {
   lastSeen?: string;
 }
 
+export interface DeviceAssetInfo {
+  assetTag?: string;
+  owner?: string;
+  department?: string;
+  location?: string;
+  rack?: string;
+  switchPort?: string;
+  serialNumber?: string;
+  model?: string;
+  criticality?: 'critical' | 'high' | 'standard' | 'low';
+  ipAssignment?: 'dhcp' | 'static' | 'reserved';
+  purchaseDate?: string;
+  warrantyExpiry?: string;
+  auditStatus?: 'verified' | 'pending' | 'flagged';
+  vlanId?: string;
+}
+
 export interface WireDevice {
   id: string;
   name: string;
@@ -60,6 +77,10 @@ export interface WireDevice {
   latencyMs?: number;
   os?: string;
   notes?: string;
+  subnetId?: string;
+  subnetCidr?: string;
+  vlanId?: string;
+  asset?: DeviceAssetInfo;
   services?: DeviceService[];
   history?: DeviceEvent[];
   evidence?: DiscoveryEvidence[];
@@ -75,7 +96,10 @@ export interface WireEvent {
     | 'network_change'
     | 'scan'
     | 'service_change'
-    | 'device_merged';
+    | 'device_merged'
+    | 'subnet_added'
+    | 'neighbor_conflict'
+    | 'asset_updated';
   title: string;
   deviceName?: string;
   deviceId?: string;
@@ -128,6 +152,7 @@ export interface NetworkInfo {
 export interface WireScanResult {
   scanId: string;
   type: 'quick' | 'full';
+  target?: string;
   scannedAddresses: number;
   totalAddresses: number;
   devicesFound: number;
@@ -143,6 +168,69 @@ export interface DevicePatch {
   isNew?: boolean;
   trustStatus?: TrustStatus;
   type?: DeviceType;
+  subnetId?: string;
+  subnetCidr?: string;
+  vlanId?: string;
+  asset?: DeviceAssetInfo;
+}
+
+export interface SubnetRecord {
+  id: string;
+  name: string;
+  cidr: string;
+  vlanId?: string;
+  gateway?: string;
+  description?: string;
+  interfaceName?: string;
+  source: 'auto' | 'custom';
+  scanEnabled: boolean;
+  lastScannedAt?: string;
+  totalHosts: number;
+  deviceCount?: number;
+  onlineCount?: number;
+  utilizationPercent?: number;
+}
+
+export interface NeighborEntry {
+  id: string;
+  ip: string;
+  mac: string;
+  family: 'IPv4' | 'IPv6';
+  interfaceName: string;
+  state: 'REACHABLE' | 'STALE' | 'DELAY' | 'PROBE' | 'PERMANENT' | 'DYNAMIC' | 'STATIC' | 'INCOMPLETE' | 'UNKNOWN';
+  vendor: string;
+  isRandomizedMac: boolean;
+  isGateway: boolean;
+  hopType: 'direct-l2' | 'gateway' | 'route-hop';
+  discoverySource: 'ARP' | 'NDP' | 'Route' | 'mDNS' | 'SSDP';
+  hostname?: string;
+  deviceId?: string;
+  deviceName?: string;
+  observedAt: string;
+}
+
+export interface NeighborConflict {
+  ip: string;
+  macs: string[];
+  reason: string;
+}
+
+export interface NeighborSnapshot {
+  neighbors: NeighborEntry[];
+  conflicts: NeighborConflict[];
+  observedAt: string;
+}
+
+export interface AssetSummary {
+  totalDevices: number;
+  taggedAssets: number;
+  verifiedAssets: number;
+  pendingAssets: number;
+  flaggedAssets: number;
+  criticalAssets: number;
+  staticIpAssets: number;
+  expiringWarranties: number;
+  expiredWarranties: number;
 }
 
 export interface Settings {
@@ -161,6 +249,7 @@ export interface DatabaseStats {
   deviceCount: number;
   eventCount: number;
   scanCount: number;
+  subnetCount: number;
   walEnabled: boolean;
 }
 

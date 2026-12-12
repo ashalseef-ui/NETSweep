@@ -45,6 +45,7 @@ export interface NetworkInfo {
 export interface ScanResult {
   scanId: string;
   type: 'quick' | 'full';
+  target?: string;
   scannedAddresses: number;
   totalAddresses: number;
   devicesFound: number;

@@ -14,6 +14,7 @@ export interface DatabaseStats {
   deviceCount: number;
   eventCount: number;
   scanCount: number;
+  subnetCount?: number;
   walEnabled: boolean;
 }
 

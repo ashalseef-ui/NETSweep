@@ -7,6 +7,9 @@ import { Dashboard } from './pages/Dashboard';
 import { Devices } from './pages/Devices';
 import { DeviceDetails } from './pages/DeviceDetails';
 import { Network } from './pages/Network';
+import { Subnets } from './pages/Subnets';
+import { Neighbors } from './pages/Neighbors';
+import { Assets } from './pages/Assets';
 import { Scanner } from './pages/Scanner';
 import { Events } from './pages/Events';
 import { Settings } from './pages/Settings';
@@ -27,6 +30,12 @@ const MainContent: React.FC = () => {
             return <DeviceDetails />;
           case 'network':
             return <Network />;
+          case 'subnets':
+            return <Subnets />;
+          case 'neighbors':
+            return <Neighbors />;
+          case 'assets':
+            return <Assets />;
           case 'scanner':
             return <Scanner />;
           case 'events':

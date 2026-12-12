@@ -5,7 +5,9 @@ import type {
   DeviceService,
   DeviceType,
   DiscoveryEvidence,
+  NeighborSnapshot,
   NetworkInfo,
+  SubnetRecord,
   WireDevice,
   WireScanResult,
 } from './types.ts';
@@ -24,6 +26,8 @@ import {
   sendWakeOnLanPacket,
 } from './netenv.ts';
 import { isRandomizedMac, lookupVendor } from './oui.ts';
+import { buildAutoSubnets, enumerateCidrTargets, ipMatchesCidr, parseCidr } from './subnets.ts';
+import { collectLiveNeighbors } from './neighbors.ts';
 
 export interface ScanSnapshot {
   scanId: string;
@@ -204,7 +208,56 @@ export class NetworkEngine {
     return this.scans.get(id);
   }
 
-  public startScan(type: 'quick' | 'full' = 'quick'): { scanId: string; alreadyRunning: boolean } {
+  private autoScanTimestamps = new Map<string, string>();
+  private lastConflictKey = '';
+
+  public async getSubnets(): Promise<SubnetRecord[]> {
+    const detected = await inspectHostNetwork();
+    const auto = buildAutoSubnets(detected.interfaces).map(s => ({
+      ...s,
+      lastScannedAt: this.autoScanTimestamps.get(s.id),
+    }));
+    const custom = this.store.getCustomSubnets().filter(c => !auto.some(a => a.cidr === c.cidr));
+    const all = [...auto, ...custom];
+    const devices = this.store.getDevices();
+
+    return all.map(sub => {
+      const matching = devices.filter(d => ipMatchesCidr(d.ip, sub.cidr));
+      const onlineCount = matching.filter(d => d.status === 'online').length;
+      const total = Math.max(1, sub.totalHosts);
+      return {
+        ...sub,
+        deviceCount: matching.length,
+        onlineCount,
+        utilizationPercent: Math.min(100, Math.round((matching.length / total) * 100)),
+      };
+    });
+  }
+
+  public async getNeighbors(): Promise<NeighborSnapshot> {
+    const detected = await inspectHostNetwork();
+    const snap = await collectLiveNeighbors(this.store.getDevices(), detected.gateway);
+    if (snap.conflicts.length > 0) {
+      const key = snap.conflicts.map(c => `${c.ip}:${c.macs.join(',')}`).join('|');
+      if (key !== this.lastConflictKey) {
+        this.lastConflictKey = key;
+        for (const c of snap.conflicts) {
+          this.store.addEvent({
+            id: `evt-nbr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: snap.observedAt,
+            type: 'neighbor_conflict',
+            title: 'ARP / Neighbor conflict detected',
+            ip: c.ip,
+            mac: c.macs[0],
+            details: c.reason,
+          });
+        }
+      }
+    }
+    return snap;
+  }
+
+  public startScan(type: 'quick' | 'full' = 'quick', target = 'active'): { scanId: string; alreadyRunning: boolean } {
     if (this.activeScanId) {
       const existing = this.scans.get(this.activeScanId);
       if (existing && !existing.snapshot.done) {
@@ -217,7 +270,7 @@ export class NetworkEngine {
     this.scans.set(scanId, job);
     this.activeScanId = scanId;
 
-    this.runLiveScan(job).catch(err => {
+    this.runLiveScan(job, target).catch(err => {
       job.update({
         done: true,
         error: err instanceof Error ? err.message : 'Live network scan failed',
@@ -228,23 +281,68 @@ export class NetworkEngine {
     return { scanId, alreadyRunning: false };
   }
 
-  private async runLiveScan(job: ScanJob): Promise<void> {
+  private async runLiveScan(job: ScanJob, target = 'active'): Promise<void> {
     const startedAt = Date.now();
     const netInfo = await inspectHostNetwork();
-    const targets = enumerateScanTargets(netInfo.localIp, netInfo.netmask);
+    const allSubnets = await this.getSubnets();
+
+    // Resolve target subnets/CIDRs cleanly without throttling
+    const resolvedSubnets: SubnetRecord[] = [];
+    if (target === 'all') {
+      resolvedSubnets.push(...allSubnets.filter(s => s.scanEnabled));
+    } else if (target && target !== 'active') {
+      const byId = allSubnets.find(s => s.id === target || s.cidr === target);
+      if (byId) {
+        resolvedSubnets.push(byId);
+      } else {
+        const parsed = parseCidr(target);
+        resolvedSubnets.push({
+          id: `adhoc-${parsed.cidr}`,
+          name: parsed.cidr,
+          cidr: parsed.cidr,
+          source: 'custom',
+          scanEnabled: true,
+          totalHosts: parsed.totalHosts,
+        });
+      }
+    }
+
+    let targets: string[] = [];
+    let scopeCidrs: string[] = [];
+    if (resolvedSubnets.length > 0) {
+      const seenIps = new Set<string>();
+      for (const sub of resolvedSubnets) {
+        scopeCidrs.push(sub.cidr);
+        const ips =
+          sub.source === 'auto' && sub.cidr === netInfo.subnet && netInfo.netmask === '255.255.255.255'
+            ? enumerateScanTargets(netInfo.localIp, netInfo.netmask)
+            : enumerateCidrTargets(sub.cidr);
+        for (const ip of ips) {
+          if (!seenIps.has(ip)) {
+            seenIps.add(ip);
+            targets.push(ip);
+          }
+        }
+      }
+    } else {
+      targets = enumerateScanTargets(netInfo.localIp, netInfo.netmask);
+      scopeCidrs = [netInfo.subnet];
+    }
+
     const total = targets.length;
     job.update({ total, scanned: 0, found: 0, progress: 0 });
 
     if (total === 0) {
-      throw new Error('No active IPv4 subnet interface detected on this device.');
+      throw new Error('No active IPv4 subnet targets found to scan.');
     }
 
-    // Start multicast discovery listeners in parallel on full scans (and quick mDNS/SSDP)
+    // Start multicast discovery listeners in parallel
     const mdnsPromise = queryMdns(job.snapshot.type === 'full' ? 1100 : 700);
     const ssdpPromise = querySsdp(job.snapshot.type === 'full' ? 1100 : 700);
 
     const aliveHosts = new Map<string, number>(); // ip -> latencyMs
-    const concurrency = 28;
+    // Unthrottled high-concurrency probing (no artificial sleep/congestion throttling)
+    const concurrency = 64;
     let scanned = 0;
 
     // Include local host itself immediately
@@ -360,6 +458,10 @@ export class NetworkEngine {
             ? `dev-${mac.replaceAll(':', '').toLowerCase()}`
             : `dev-${ip.replaceAll('.', '-')}`;
 
+        const matchingSubnet =
+          allSubnets.find(s => ipMatchesCidr(ip, s.cidr)) ||
+          resolvedSubnets.find(s => ipMatchesCidr(ip, s.cidr));
+
         discoveredDevices.push({
           id: stableId,
           name: displayName,
@@ -370,11 +472,14 @@ export class NetworkEngine {
           type: inferredType,
           status: 'online',
           isRandomizedMac: randomized,
-          trustStatus: isSelf || ip === netInfo.gateway ? 'known' : 'unknown',
+          trustStatus: isSelf || (netInfo.gateway && ip === netInfo.gateway) ? 'known' : 'unknown',
           firstSeen: now,
           lastSeen: now,
           latencyMs,
           os: isSelf ? `${os.type()} ${os.release()}` : undefined,
+          subnetId: matchingSubnet?.id,
+          subnetCidr: matchingSubnet?.cidr || netInfo.subnet,
+          vlanId: matchingSubnet?.vlanId,
           services: openServices,
           evidence,
           history: [
@@ -382,16 +487,37 @@ export class NetworkEngine {
               id: `h-disc-${Date.now()}-${ip}`,
               timestamp: now,
               type: 'discovered',
-              description: `Discovered on ${netInfo.subnet} (${latencyMs}ms)`,
+              description: `Discovered on ${matchingSubnet?.cidr || netInfo.subnet} (${latencyMs}ms)`,
             },
           ],
         });
       })
     );
 
-    const { newCount } = this.store.upsertDiscoveredDevices(discoveredDevices, true);
+    const { newCount } = this.store.upsertDiscoveredDevices(
+      discoveredDevices,
+      true,
+      target === 'all' ? undefined : scopeCidrs
+    );
     const durationMs = Date.now() - startedAt;
     const finishedAt = new Date().toISOString();
+
+    for (const sub of resolvedSubnets) {
+      if (sub.source === 'custom') {
+        this.store.updateCustomSubnet(sub.id, { lastScannedAt: finishedAt });
+      } else {
+        this.autoScanTimestamps.set(sub.id, finishedAt);
+      }
+    }
+    if (resolvedSubnets.length === 0) {
+      const primarySub = allSubnets.find(s => s.cidr === netInfo.subnet);
+      if (primarySub) this.autoScanTimestamps.set(primarySub.id, finishedAt);
+    }
+
+    const targetLabel =
+      target === 'all'
+        ? `${resolvedSubnets.length} enabled subnets`
+        : resolvedSubnets[0]?.cidr || netInfo.subnet;
 
     this.store.incrementScanCount();
     this.store.addEvent({
@@ -399,12 +525,13 @@ export class NetworkEngine {
       timestamp: finishedAt,
       type: 'scan',
       title: `${job.snapshot.type === 'quick' ? 'Quick' : 'Full'} live scan completed`,
-      details: `${total} addresses surveyed on ${netInfo.subnet} · ${discoveredDevices.length} hosts responding`,
+      details: `${total} addresses surveyed on ${targetLabel} · ${discoveredDevices.length} hosts responding`,
     });
 
     const result: WireScanResult = {
       scanId: job.snapshot.scanId,
       type: job.snapshot.type,
+      target: targetLabel,
       scannedAddresses: total,
       totalAddresses: total,
       devicesFound: discoveredDevices.length,

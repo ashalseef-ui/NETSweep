@@ -22,6 +22,8 @@ export const Events: React.FC = () => {
     { id: 'online', label: 'Online' },
     { id: 'offline', label: 'Offline' },
     { id: 'network_change', label: 'Network Change' },
+    { id: 'neighbor_conflict', label: 'Conflicts' },
+    { id: 'subnet_added', label: 'Subnets' },
     { id: 'scan', label: 'Scan' }
   ];
 
@@ -149,6 +151,8 @@ export const Events: React.FC = () => {
                                 ? 'bg-emerald-500'
                                 : evt.type === 'offline'
                                 ? 'bg-neutral-400'
+                                : evt.type === 'neighbor_conflict'
+                                ? 'bg-red-500'
                                 : 'bg-sky-500'
                             }`}
                           />

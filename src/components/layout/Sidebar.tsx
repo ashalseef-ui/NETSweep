@@ -10,7 +10,10 @@ import {
   ShieldCheck,
   Wifi,
   Github,
-  X
+  X,
+  Layers,
+  Waypoints,
+  Briefcase
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -24,6 +27,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
     navigateTo,
     devices,
     events,
+    subnets,
+    neighbors,
+    assetSummary,
     networkInfo
   } = useNetwork();
 
@@ -127,6 +133,50 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
                   <Network className="w-4 h-4" />
                   <span>Network</span>
                 </div>
+              </button>
+
+              <button
+                onClick={() => handleNav('subnets')}
+                className={navItemClass('subnets')}
+              >
+                <div className="flex items-center gap-2.5">
+                  <Layers className="w-4 h-4" />
+                  <span>Subnets</span>
+                </div>
+                <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">
+                  {subnets.length}
+                </span>
+              </button>
+
+              <button
+                onClick={() => handleNav('neighbors')}
+                className={navItemClass('neighbors')}
+              >
+                <div className="flex items-center gap-2.5">
+                  <Waypoints className="w-4 h-4" />
+                  <span>Neighbors</span>
+                </div>
+                <div className="flex items-center gap-1 font-mono text-[11px] tabular-nums">
+                  <span className="text-neutral-500 dark:text-neutral-400">
+                    {neighbors?.neighbors.length ?? 0}
+                  </span>
+                  {(neighbors?.conflicts.length ?? 0) > 0 && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-500" title="Neighbor conflict detected" />
+                  )}
+                </div>
+              </button>
+
+              <button
+                onClick={() => handleNav('assets')}
+                className={navItemClass('assets')}
+              >
+                <div className="flex items-center gap-2.5">
+                  <Briefcase className="w-4 h-4" />
+                  <span>Assets</span>
+                </div>
+                <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">
+                  {assetSummary?.taggedAssets ?? 0}
+                </span>
               </button>
 
               <button

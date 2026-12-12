@@ -5,7 +5,10 @@ export type EventType =
   | 'network_change'
   | 'scan'
   | 'service_change'
-  | 'device_merged';
+  | 'device_merged'
+  | 'subnet_added'
+  | 'neighbor_conflict'
+  | 'asset_updated';
 
 export interface NetworkEvent {
   id: string;

@@ -6,6 +6,7 @@ import { createServer as createViteServer } from 'vite';
 import { DATA_DIR, LedgerStore } from './server/store.ts';
 import { NetworkEngine } from './server/engine.ts';
 import { openFolderInOS } from './server/netenv.ts';
+import { devicesToCsv } from './server/assets.ts';
 import type { DevicePatch, Settings } from './server/types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -82,13 +83,96 @@ async function bootstrap() {
     res.json(store.getEvents());
   });
 
+  app.get('/v1/subnets', async (_req, res) => {
+    try {
+      const list = await engine.getSubnets();
+      res.json(list);
+    } catch (err) {
+      res.status(500).json({ error: { code: 'internal', message: String(err) } });
+    }
+  });
+
+  app.post('/v1/subnets', (req, res) => {
+    const body = (req.body || {}) as {
+      name?: string;
+      cidr?: string;
+      vlanId?: string;
+      gateway?: string;
+      description?: string;
+      scanEnabled?: boolean;
+    };
+    if (!body.cidr) {
+      return res.status(400).json({ error: { code: 'invalid_argument', message: 'cidr is required' } });
+    }
+    try {
+      const created = store.addCustomSubnet({
+        name: body.name || body.cidr,
+        cidr: body.cidr,
+        vlanId: body.vlanId,
+        gateway: body.gateway,
+        description: body.description,
+        scanEnabled: body.scanEnabled,
+      });
+      res.status(201).json(created);
+    } catch (err) {
+      res.status(400).json({ error: { code: 'invalid_argument', message: err instanceof Error ? err.message : 'Invalid subnet' } });
+    }
+  });
+
+  app.patch('/v1/subnets/:id', (req, res) => {
+    const updated = store.updateCustomSubnet(req.params.id, req.body || {});
+    if (!updated) {
+      return res.status(404).json({ error: { code: 'not_found', message: 'Custom subnet not found' } });
+    }
+    res.json(updated);
+  });
+
+  app.delete('/v1/subnets/:id', (req, res) => {
+    const ok = store.removeCustomSubnet(req.params.id);
+    if (!ok) {
+      return res.status(404).json({ error: { code: 'not_found', message: 'Custom subnet not found' } });
+    }
+    res.status(204).end();
+  });
+
+  app.get('/v1/neighbors', async (_req, res) => {
+    try {
+      const snapshot = await engine.getNeighbors();
+      res.json(snapshot);
+    } catch (err) {
+      res.status(500).json({ error: { code: 'internal', message: String(err) } });
+    }
+  });
+
+  app.get('/v1/assets/summary', (_req, res) => {
+    res.json(store.getAssetSummary());
+  });
+
+  app.get('/v1/assets/export', (req, res) => {
+    const format = req.query.format === 'json' ? 'json' : 'csv';
+    const devices = store.getDevices();
+    if (format === 'json') {
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Content-Disposition', 'attachment; filename="netwatch-assets.json"');
+      return res.send(JSON.stringify(devices, null, 2));
+    }
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="netwatch-assets.csv"');
+    return res.send(devicesToCsv(devices));
+  });
+
   app.post('/v1/scans', (req, res) => {
     const type = req.body?.type === 'full' ? 'full' : 'quick';
-    const { scanId, alreadyRunning } = engine.startScan(type);
-    if (alreadyRunning) {
-      return res.status(200).json({ scanId, alreadyRunning: true });
+    const target = typeof req.body?.target === 'string' && req.body.target.trim() ? req.body.target.trim() : 'active';
+    try {
+      const { scanId, alreadyRunning } = engine.startScan(type, target);
+      if (alreadyRunning) {
+        return res.status(200).json({ scanId, alreadyRunning: true });
+      }
+      res.status(202).json({ scanId });
+    } catch (err) {
+      res.status(400).json({ error: { code: 'invalid_argument', message: err instanceof Error ? err.message : 'Invalid scan target' } });
     }
-    res.status(202).json({ scanId });
   });
 
   app.get('/v1/scans/:id', (req, res) => {
