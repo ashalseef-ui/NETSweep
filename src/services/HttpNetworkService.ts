@@ -1,10 +1,11 @@
 import { Device, DeviceEvent, DeviceService } from '../types/device';
 import { NetworkInfo, ScanResult } from '../types/network';
 import { NetworkEvent } from '../types/events';
-import { AppSettings, DatabaseStats, MaintenanceResult, PruneResult } from '../types/settings';
+import { AppSettings, DatabaseStats, EngineCapabilities, MaintenanceResult, PruneResult } from '../types/settings';
 import { CreateSubnetInput, SubnetRecord, UpdateSubnetInput } from '../types/subnet';
 import { NeighborSnapshot } from '../types/neighbor';
 import { AssetSummary } from '../types/asset';
+import { CreateSnmpTargetInput, SnmpPollSnapshot, SnmpTargetView } from '../types/snmp';
 import { ActiveScanSnapshot, NetworkService, ScanProgressCallback } from './NetworkService';
 
 export interface EngineConnection {
@@ -303,6 +304,26 @@ export class HttpNetworkService implements NetworkService {
 
   async getNeighbors(): Promise<NeighborSnapshot> {
     return this.request<NeighborSnapshot>('GET', '/v1/neighbors');
+  }
+
+  async getCapabilities(): Promise<EngineCapabilities> {
+    return this.request<EngineCapabilities>('GET', '/v1/capabilities');
+  }
+
+  async getSnmpSnapshot(): Promise<SnmpPollSnapshot> {
+    return this.request<SnmpPollSnapshot>('GET', '/v1/snmp');
+  }
+
+  async addSnmpTarget(input: CreateSnmpTargetInput): Promise<SnmpTargetView> {
+    return this.request<SnmpTargetView>('POST', '/v1/snmp/targets', input);
+  }
+
+  async deleteSnmpTarget(id: string): Promise<void> {
+    await this.request('DELETE', `/v1/snmp/targets/${encodeURIComponent(id)}`);
+  }
+
+  async pollSnmpTargets(): Promise<{ snapshot: SnmpPollSnapshot; reachableSwitches: number; enrichedDevices: number }> {
+    return this.request('POST', '/v1/snmp/poll');
   }
 
   async getAssetSummary(): Promise<AssetSummary> {

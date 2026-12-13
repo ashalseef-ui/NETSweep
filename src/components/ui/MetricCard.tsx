@@ -17,30 +17,24 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   highlight = 'default',
   onClick
 }) => {
-  const getHighlightStyles = () => {
-    switch (highlight) {
-      case 'online':
-        return 'border-l-2 border-l-emerald-500';
-      case 'offline':
-        return 'border-l-2 border-l-neutral-400 dark:border-l-neutral-600';
-      case 'new':
-        return 'border-l-2 border-l-amber-500';
-      case 'accent':
-        return 'border-l-2 border-l-sky-500';
-      default:
-        return 'border-l-2 border-l-neutral-300 dark:border-l-neutral-700';
-    }
-  };
+  const accentColor =
+    highlight === 'online'
+      ? 'text-emerald-600 dark:text-emerald-400'
+      : highlight === 'new'
+      ? 'text-amber-600 dark:text-amber-400'
+      : highlight === 'accent'
+      ? 'nw-accent-text'
+      : 'text-neutral-900 dark:text-neutral-100';
 
   return (
     <div
       onClick={onClick}
-      className={`bg-white dark:bg-neutral-800/90 border border-neutral-200 dark:border-neutral-700/70 rounded-md p-3.5 transition-colors ${getHighlightStyles()} ${
-        onClick ? 'cursor-pointer hover:bg-neutral-50 dark:hover:bg-neutral-800' : ''
+      className={`nw-surface nw-metric-card border p-3.5 transition-colors ${
+        onClick ? 'cursor-pointer hover:bg-neutral-50/80 dark:hover:bg-white/[0.03]' : ''
       }`}
     >
-      <div className="flex items-center justify-between gap-1 mb-1">
-        <span className="text-[11px] font-semibold tracking-wider text-neutral-500 dark:text-neutral-400 uppercase">
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <span className="text-[11px] font-semibold tracking-wide text-neutral-500 dark:text-neutral-400">
           {label}
         </span>
         {badge && (
@@ -50,11 +44,11 @@ export const MetricCard: React.FC<MetricCardProps> = ({
         )}
       </div>
       <div className="flex items-baseline gap-2">
-        <span className="text-2xl font-bold tracking-tight text-neutral-900 dark:text-neutral-100 font-mono tabular-nums">
+        <span className={`text-2xl font-bold tracking-tight font-mono tabular-nums ${accentColor}`}>
           {value}
         </span>
         {subtext && (
-          <span className="text-xs text-neutral-500 dark:text-neutral-400">
+          <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
             {subtext}
           </span>
         )}

@@ -6,6 +6,16 @@ export interface AppSettings {
   notifyNetworkChange: boolean;
   launchAtStartup: boolean;
   startMinimized: boolean;
+  useNmapWorker?: boolean;
+}
+
+export interface EngineCapabilities {
+  storageEngine: 'sqlite' | 'json';
+  sqliteWal: boolean;
+  bannerGrabbing: boolean;
+  snmpLldpCdp: boolean;
+  nmapAvailable: boolean;
+  nmapVersion?: string;
 }
 
 export interface DatabaseStats {
@@ -16,6 +26,7 @@ export interface DatabaseStats {
   scanCount: number;
   subnetCount?: number;
   walEnabled: boolean;
+  storageEngine?: 'sqlite' | 'json';
 }
 
 export interface MaintenanceResult {

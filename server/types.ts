@@ -14,13 +14,29 @@ export type DeviceType =
 
 export type DeviceStatus = 'online' | 'offline';
 export type TrustStatus = 'known' | 'guest' | 'unknown';
-export type DiscoverySource = 'ARP' | 'ICMP' | 'TCP' | 'NBNS' | 'mDNS' | 'SSDP' | 'rDNS';
+export type DiscoverySource =
+  | 'ARP'
+  | 'ICMP'
+  | 'TCP'
+  | 'NBNS'
+  | 'mDNS'
+  | 'SSDP'
+  | 'rDNS'
+  | 'TLS'
+  | 'HTTP'
+  | 'SSH'
+  | 'Banner'
+  | 'SNMP'
+  | 'LLDP'
+  | 'CDP'
+  | 'Nmap';
 
 export interface DeviceService {
   port: number;
   protocol: 'TCP' | 'UDP';
   service: string;
   status: 'Open' | 'Closed' | 'Filtered';
+  banner?: string;
 }
 
 export interface DeviceEvent {
@@ -101,7 +117,8 @@ export interface WireEvent {
     | 'device_merged'
     | 'subnet_added'
     | 'neighbor_conflict'
-    | 'asset_updated';
+    | 'asset_updated'
+    | 'snmp_poll';
   title: string;
   deviceName?: string;
   deviceId?: string;
@@ -236,6 +253,56 @@ export interface AssetSummary {
   expiredWarranties: number;
 }
 
+export interface SnmpTargetRecord {
+  id: string;
+  name: string;
+  ip: string;
+  community: string;
+  port: number;
+  enabled: boolean;
+  lastPolledAt?: string;
+  sysName?: string;
+  sysDescr?: string;
+}
+
+export interface SnmpPortMapping {
+  switchIp: string;
+  switchName: string;
+  mac: string;
+  ifIndex: number;
+  portName: string;
+  vlanId?: string;
+  deviceId?: string;
+  deviceIp?: string;
+  deviceName?: string;
+}
+
+export interface SnmpLinkNeighbor {
+  switchIp: string;
+  switchName: string;
+  localPort: string;
+  remoteDevice: string;
+  remotePort: string;
+  remotePlatform?: string;
+  protocol: 'LLDP' | 'CDP';
+}
+
+export interface SnmpPollSnapshot {
+  targets: Array<Omit<SnmpTargetRecord, 'community'> & { hasCommunity: boolean }>;
+  portMappings: SnmpPortMapping[];
+  linkNeighbors: SnmpLinkNeighbor[];
+  lastPolledAt?: string;
+}
+
+export interface EngineCapabilities {
+  storageEngine: 'sqlite' | 'json';
+  sqliteWal: boolean;
+  bannerGrabbing: boolean;
+  snmpLldpCdp: boolean;
+  nmapAvailable: boolean;
+  nmapVersion?: string;
+}
+
 export interface Settings {
   autoDiscovery: boolean;
   scanInterval: '1m' | '5m' | '15m' | '1h' | 'manual';
@@ -244,6 +311,7 @@ export interface Settings {
   notifyNetworkChange: boolean;
   launchAtStartup: boolean;
   startMinimized: boolean;
+  useNmapWorker?: boolean;
 }
 
 export interface DatabaseStats {
@@ -254,6 +322,7 @@ export interface DatabaseStats {
   scanCount: number;
   subnetCount: number;
   walEnabled: boolean;
+  storageEngine?: 'sqlite' | 'json';
 }
 
 export interface MaintenanceResult {

@@ -82,6 +82,9 @@ export const DeviceDetails: React.FC = () => {
   const mdnsItems = evidence.filter(e => e.source === 'mDNS');
   const ssdpItems = evidence.filter(e => e.source === 'SSDP');
   const nbnsItems = evidence.filter(e => e.source === 'NBNS');
+  const bannerItems = evidence.filter(
+    e => e.source === 'TLS' || e.source === 'HTTP' || e.source === 'SSH' || e.source === 'Banner' || e.source === 'SNMP' || e.source === 'Nmap'
+  );
 
   const mdnsHost = mdnsItems.find(e => e.key === 'hostname')?.value;
   const mdnsServices = mdnsItems.filter(e => e.key === 'service').map(e => e.value);
@@ -182,7 +185,7 @@ export const DeviceDetails: React.FC = () => {
   };
 
   return (
-    <div className="p-6 space-y-6 max-w-5xl mx-auto">
+    <div className="space-y-4 max-w-[1440px] mx-auto" style={{ padding: 'var(--nw-shell-pad)' }}>
       {/* Back button */}
       <div>
         <button
@@ -195,7 +198,7 @@ export const DeviceDetails: React.FC = () => {
       </div>
 
       {/* Device Header */}
-      <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-lg p-5 shadow-xs transition-colors">
+      <div className="nw-surface border p-4 shadow-xs transition-colors">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5">
             <div className="w-11 h-11 rounded-md bg-neutral-100 dark:bg-neutral-800 flex items-center justify-center text-neutral-700 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700">
@@ -544,9 +547,9 @@ export const DeviceDetails: React.FC = () => {
       </div>
 
       {/* Two columns: Device Information & Detected Services */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Device Information Card */}
-        <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-md p-4 space-y-3 transition-colors">
+        <div className="nw-surface border p-4 space-y-2.5 transition-colors">
           <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-900 dark:text-neutral-100 border-b border-neutral-100 dark:border-neutral-800 pb-2">
             <Shield className="w-3.5 h-3.5 text-neutral-500" />
             <span>Network Identification</span>
@@ -609,7 +612,7 @@ export const DeviceDetails: React.FC = () => {
         </div>
 
         {/* Device Services (Section 15) */}
-        <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-md p-4 space-y-3 transition-colors">
+        <div className="nw-surface border p-4 space-y-2.5 transition-colors">
           <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-2">
             <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-900 dark:text-neutral-100">
               <Layers className="w-3.5 h-3.5 text-neutral-500" />
@@ -656,7 +659,12 @@ export const DeviceDetails: React.FC = () => {
                         {svc.protocol}
                       </td>
                       <td className="py-2 text-neutral-700 dark:text-neutral-300 font-medium">
-                        {svc.service}
+                        <div>{svc.service}</div>
+                        {svc.banner && (
+                          <div className="text-[10px] font-mono text-neutral-400 truncate max-w-60" title={svc.banner}>
+                            {svc.banner}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2 text-right">
                         <span className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
@@ -682,7 +690,7 @@ export const DeviceDetails: React.FC = () => {
       />
 
       {/* Identification Evidence (Multi-Protocol Discovery) */}
-      <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-md p-4 space-y-4 transition-colors">
+      <div className="nw-surface border p-4 space-y-3 transition-colors">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-100 dark:border-neutral-800 pb-2">
           <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-900 dark:text-neutral-100">
             <Shield className="w-3.5 h-3.5 text-emerald-500" />
@@ -691,10 +699,10 @@ export const DeviceDetails: React.FC = () => {
           </div>
           {/* Protocol Badges Summary */}
           <div className="flex items-center gap-1.5 flex-wrap">
-            {['ARP', 'ICMP', 'NBNS', 'mDNS', 'SSDP'].map(proto => {
+            {['ARP', 'ICMP', 'NBNS', 'mDNS', 'SSDP', 'HTTP', 'TLS', 'SSH', 'SNMP', 'Nmap'].map(proto => {
               const hasProto = proto === 'ARP' || proto === 'ICMP'
-                ? true
-                : (evidence.some(e => e.source === proto));
+                ? !selectedDevice.isRouted || proto === 'ICMP'
+                : evidence.some(e => e.source === proto);
               return (
                 <span
                   key={proto}
@@ -712,7 +720,7 @@ export const DeviceDetails: React.FC = () => {
         </div>
 
         {/* Structured Evidence Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 text-xs">
           {/* mDNS Section */}
           <div className="p-3 bg-neutral-50 dark:bg-neutral-800/40 rounded border border-neutral-100 dark:border-neutral-800 space-y-2">
             <div className="flex items-center justify-between">
@@ -832,7 +840,7 @@ export const DeviceDetails: React.FC = () => {
           {/* ARP / Link Layer Section */}
           <div className="p-3 bg-neutral-50 dark:bg-neutral-800/40 rounded border border-neutral-100 dark:border-neutral-800 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="font-semibold text-neutral-800 dark:text-neutral-200">ARP & Layer 2</span>
+              <span className="font-semibold text-neutral-800 dark:text-neutral-200">ARP &amp; Layer 2</span>
               <span className="text-[10px] font-mono text-neutral-400">Neighbor Cache</span>
             </div>
             <div className="space-y-1.5 font-mono text-[11px]">
@@ -849,6 +857,36 @@ export const DeviceDetails: React.FC = () => {
                 <span className="text-neutral-800 dark:text-neutral-200 capitalize font-sans">{selectedDevice.status}</span>
               </div>
             </div>
+          </div>
+
+          {/* Service Banners, TLS Certificates & Switch Telemetry */}
+          <div className="p-3 bg-neutral-50 dark:bg-neutral-800/40 rounded border border-neutral-100 dark:border-neutral-800 space-y-2 sm:col-span-2 xl:col-span-4">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+                Service Banners, TLS Certificates &amp; Switch Port Telemetry
+              </span>
+              <span className="text-[10px] font-mono text-neutral-400">Agentless Handshake / SNMP</span>
+            </div>
+            {bannerItems.length === 0 ? (
+              <p className="text-[11px] text-neutral-400 italic">
+                Run Full Discovery, Scan Ports, or poll an SNMP switch to inspect TLS certificates, HTTP titles, SSH banners, and switch port bindings.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px]">
+                {bannerItems.map((ev, idx) => (
+                  <div
+                    key={`${ev.source}-${ev.key}-${idx}`}
+                    className="p-2 rounded bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-700/80 flex flex-col gap-0.5"
+                  >
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="font-semibold text-emerald-600 dark:text-emerald-400">{ev.source}</span>
+                      <span className="text-neutral-400">{ev.key}</span>
+                    </div>
+                    <div className="text-neutral-800 dark:text-neutral-200 break-all">{ev.value}</div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

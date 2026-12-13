@@ -318,7 +318,7 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                     className="hover:bg-neutral-50 dark:hover:bg-neutral-800/60 cursor-pointer transition-colors group"
                   >
                     {/* Status */}
-                    <td className="py-2.5 px-3 whitespace-nowrap">
+                    <td className="py-2 px-3 whitespace-nowrap">
                       <DeviceStatusBadge
                         status={device.status}
                         isNew={device.isNew}
@@ -326,7 +326,7 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                     </td>
 
                     {/* Device & Hostname */}
-                    <td className="py-2.5 px-3">
+                    <td className="py-2 px-3">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-semibold text-neutral-900 dark:text-neutral-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
                           {device.customAlias || device.name}
@@ -353,24 +353,24 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                     </td>
 
                     {/* IP Address */}
-                    <td className="py-2.5 px-3 font-mono font-medium text-neutral-800 dark:text-neutral-200 tabular-nums whitespace-nowrap">
+                    <td className="py-2 px-3 font-mono font-medium text-neutral-800 dark:text-neutral-200 tabular-nums whitespace-nowrap">
                       {device.ip}
                     </td>
 
                     {/* MAC Address */}
                     {!compact && (
-                      <td className="py-2.5 px-3 font-mono text-[11px] text-neutral-500 dark:text-neutral-400 whitespace-nowrap hidden lg:table-cell">
+                      <td className="py-2 px-3 font-mono text-[11px] text-neutral-500 dark:text-neutral-400 whitespace-nowrap hidden lg:table-cell">
                         {device.mac}
                       </td>
                     )}
 
                     {/* Vendor */}
-                    <td className="py-2.5 px-3 text-neutral-600 dark:text-neutral-400 truncate max-w-35 hidden md:table-cell">
+                    <td className="py-2 px-3 text-neutral-600 dark:text-neutral-400 truncate max-w-35 hidden md:table-cell">
                       {device.vendor}
                     </td>
 
                     {/* Type with icon */}
-                    <td className="py-2.5 px-3 whitespace-nowrap">
+                    <td className="py-2 px-3 whitespace-nowrap">
                       <div className="flex items-center gap-1.5 text-neutral-600 dark:text-neutral-300">
                         <DeviceTypeIcon
                           type={device.type}
@@ -381,7 +381,7 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                     </td>
 
                     {/* Latency */}
-                    <td className="py-2.5 px-3 font-mono text-right text-neutral-700 dark:text-neutral-300 tabular-nums whitespace-nowrap hidden sm:table-cell">
+                    <td className="py-2 px-3 font-mono text-right text-neutral-700 dark:text-neutral-300 tabular-nums whitespace-nowrap hidden sm:table-cell">
                       {device.isLocalHost
                         ? device.latencyMs !== undefined
                           ? `local (${device.latencyMs} ms)`
@@ -392,7 +392,7 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                     </td>
 
                     {/* Last Seen */}
-                    <td className="py-2.5 px-3 text-right text-neutral-500 dark:text-neutral-400 whitespace-nowrap hidden md:table-cell">
+                    <td className="py-2 px-3 text-right text-neutral-500 dark:text-neutral-400 whitespace-nowrap hidden md:table-cell">
                       {device.lastSeen}
                     </td>
 

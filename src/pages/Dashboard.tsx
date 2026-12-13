@@ -2,17 +2,14 @@ import React from 'react';
 import { useNetwork } from '../context/NetworkContext';
 import { MetricCard } from '../components/ui/MetricCard';
 import { DeviceTable } from '../components/devices/DeviceTable';
+import { ThemeAdaptiveWidget } from '../components/dashboard/ThemeAdaptiveWidget';
 import { DashboardLoadingSkeleton } from '../components/ui/LoadingSkeleton';
 import { ErrorState } from '../components/ui/ErrorState';
 import {
   RotateCw,
   Radar,
   ArrowRight,
-  Activity,
-  PlusCircle,
   Radio,
-  Clock,
-  ExternalLink
 } from 'lucide-react';
 
 export const Dashboard: React.FC = () => {
@@ -129,12 +126,12 @@ export const Dashboard: React.FC = () => {
   }
 
   return (
-    <div className="p-6 space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-4 max-w-[1440px] mx-auto" style={{ padding: 'var(--nw-shell-pad)' }}>
       {/* Header section */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-1 border-b border-neutral-200/80 dark:border-neutral-800">
         <div>
           <div className="flex items-center gap-2.5 mb-1">
-            <h2 className="text-xl font-bold tracking-tight text-neutral-900 dark:text-neutral-100">
+            <h2 className="text-xl font-bold tracking-tight font-[family-name:var(--font-display)] text-neutral-900 dark:text-neutral-100">
               {networkLabel}
             </h2>
             <span className="font-mono text-xs px-2 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700">
@@ -217,8 +214,11 @@ export const Dashboard: React.FC = () => {
         />
       </div>
 
+      {/* Theme-Adaptive Signature Overview Module */}
+      <ThemeAdaptiveWidget />
+
       {/* Main Grid: Device Overview (Left 2 cols) & Side widgets (Right 1 col) */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
         {/* Left Column: Device Overview Table */}
         <div className="lg:col-span-2 space-y-3">
           <div className="flex items-center justify-between">
@@ -250,9 +250,9 @@ export const Dashboard: React.FC = () => {
         </div>
 
         {/* Right Column: Recent Activity & Network Health */}
-        <div className="space-y-6">
+        <div className="space-y-4">
           {/* Network Health Widget */}
-          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-md p-4 space-y-3 shadow-xs transition-colors">
+          <div className="nw-surface border p-4 space-y-3 shadow-xs transition-colors">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold tracking-wider text-neutral-500 dark:text-neutral-400 uppercase">
                 Network Health
@@ -312,7 +312,7 @@ export const Dashboard: React.FC = () => {
           </div>
 
           {/* Recent Events */}
-          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-md p-4 space-y-3 shadow-xs transition-colors">
+          <div className="nw-surface border p-4 space-y-3 shadow-xs transition-colors">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold tracking-wider text-neutral-500 dark:text-neutral-400 uppercase">
                 Recent Activity

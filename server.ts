@@ -144,6 +144,64 @@ async function bootstrap() {
     }
   });
 
+  app.get('/v1/capabilities', async (_req, res) => {
+    try {
+      const caps = await engine.getCapabilities();
+      res.json(caps);
+    } catch (err) {
+      res.status(500).json({ error: { code: 'internal', message: String(err) } });
+    }
+  });
+
+  app.get('/v1/snmp', (_req, res) => {
+    res.json(engine.getSnmpSnapshot());
+  });
+
+  app.post('/v1/snmp/targets', (req, res) => {
+    const body = (req.body || {}) as {
+      id?: string;
+      name?: string;
+      ip?: string;
+      community?: string;
+      port?: number;
+      enabled?: boolean;
+    };
+    if (!body.ip) {
+      return res.status(400).json({ error: { code: 'invalid_argument', message: 'ip is required' } });
+    }
+    try {
+      const saved = engine.addSnmpTarget({
+        id: body.id,
+        name: body.name || `Switch ${body.ip}`,
+        ip: body.ip,
+        community: body.community || 'public',
+        port: body.port,
+        enabled: body.enabled,
+      });
+      const { community: _masked, ...safeTarget } = saved;
+      res.status(201).json({ ...safeTarget, hasCommunity: Boolean(_masked) });
+    } catch (err) {
+      res.status(400).json({ error: { code: 'invalid_argument', message: err instanceof Error ? err.message : 'Invalid SNMP target' } });
+    }
+  });
+
+  app.delete('/v1/snmp/targets/:id', (req, res) => {
+    const ok = engine.removeSnmpTarget(req.params.id);
+    if (!ok) {
+      return res.status(404).json({ error: { code: 'not_found', message: 'SNMP target not found' } });
+    }
+    res.status(204).end();
+  });
+
+  app.post('/v1/snmp/poll', async (_req, res) => {
+    try {
+      const result = await engine.pollSnmpTargets();
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: { code: 'internal', message: err instanceof Error ? err.message : 'SNMP poll failed' } });
+    }
+  });
+
   app.get('/v1/assets/summary', (_req, res) => {
     res.json(store.getAssetSummary());
   });

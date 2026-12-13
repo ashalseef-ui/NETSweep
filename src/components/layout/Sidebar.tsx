@@ -1,5 +1,7 @@
 import React from 'react';
 import { useNetwork, AppPage } from '../../context/NetworkContext';
+import { useTheme } from '../../context/ThemeContext';
+import { THEME_CATALOG } from '../../themes/themeCatalog';
 import {
   LayoutDashboard,
   HardDrive,
@@ -13,15 +15,23 @@ import {
   X,
   Layers,
   Waypoints,
-  Briefcase
+  Briefcase,
+  Palette
 } from 'lucide-react';
 
 interface SidebarProps {
   mobileOpen?: boolean;
   onMobileClose?: () => void;
+  compactRail?: boolean;
+  hideDesktop?: boolean;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileClose }) => {
+export const Sidebar: React.FC<SidebarProps> = ({
+  mobileOpen = false,
+  onMobileClose,
+  compactRail = false,
+  hideDesktop = false,
+}) => {
   const {
     activePage,
     navigateTo,
@@ -32,6 +42,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
     assetSummary,
     networkInfo
   } = useNetwork();
+  const { activeTheme } = useTheme();
 
   const onlineDevicesCount = devices.filter(d => d.status === 'online').length;
   const newDevicesCount = devices.filter(d => d.isNew).length;
@@ -43,29 +54,97 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
     }
   };
 
-  const navItemClass = (page: AppPage) => {
+  const navItemClass = (page: AppPage, isCompact: boolean) => {
     const isActive = activePage === page;
-    return `w-full flex items-center justify-between px-3 py-2 rounded-md text-xs font-medium transition-colors ${
+    if (isCompact) {
+      return `relative w-full flex items-center justify-center p-2.5 transition-colors rounded-[var(--nw-radius)] ${
+        isActive
+          ? 'bg-neutral-200/80 dark:bg-neutral-800/90 text-neutral-900 dark:text-neutral-50'
+          : 'text-neutral-500 dark:text-neutral-400 hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 hover:text-neutral-900 dark:hover:text-neutral-100'
+      }`;
+    }
+    return `w-full flex items-center justify-between px-3 py-2 text-xs font-medium transition-colors rounded-[var(--nw-radius)] ${
       isActive
         ? 'bg-neutral-200/80 dark:bg-neutral-800 text-neutral-900 dark:text-neutral-100 font-semibold'
         : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-200/60 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-neutral-200'
     }`;
   };
 
+  const renderCompactRail = () => {
+    const items: Array<{ page: AppPage; label: string; icon: React.ReactNode; dot?: boolean }> = [
+      { page: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
+      { page: 'devices', label: `Devices (${onlineDevicesCount}/${devices.length})`, icon: <HardDrive className="w-4 h-4" />, dot: newDevicesCount > 0 },
+      { page: 'network', label: 'Network Topology', icon: <Network className="w-4 h-4" /> },
+      { page: 'subnets', label: `Subnets (${subnets.length})`, icon: <Layers className="w-4 h-4" /> },
+      { page: 'neighbors', label: `Neighbors & Switches (${neighbors?.neighbors.length ?? 0})`, icon: <Waypoints className="w-4 h-4" />, dot: (neighbors?.conflicts.length ?? 0) > 0 },
+      { page: 'assets', label: `Assets (${assetSummary?.taggedAssets ?? 0})`, icon: <Briefcase className="w-4 h-4" /> },
+      { page: 'scanner', label: 'Scanner', icon: <Radar className="w-4 h-4" /> },
+      { page: 'events', label: `Events (${events.length})`, icon: <Clock className="w-4 h-4" /> },
+      { page: 'themes', label: 'Themes Studio', icon: <Palette className="w-4 h-4" /> },
+      { page: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
+    ];
+
+    return (
+      <div className="flex flex-col items-center justify-between h-full py-3 px-2">
+        <div className="w-full space-y-3 flex flex-col items-center">
+          <button
+            onClick={() => handleNav('dashboard')}
+            className="p-1.5 rounded-[var(--nw-radius)] hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 transition-colors"
+            title={`NETWATCH — ${activeTheme.name}`}
+          >
+            <img src="/favicon.svg" alt="NETWATCH" className="w-6 h-6 rounded shadow-xs" />
+          </button>
+
+          <nav className="w-full space-y-1">
+            {items.map(item => {
+              const isActive = activePage === item.page;
+              return (
+                <button
+                  key={item.page}
+                  onClick={() => handleNav(item.page)}
+                  className={navItemClass(item.page, true)}
+                  style={isActive ? { color: 'var(--nw-accent)' } : undefined}
+                  title={item.label}
+                  aria-label={item.label}
+                >
+                  {item.icon}
+                  {item.dot && (
+                    <span
+                      className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-amber-500"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="flex flex-col items-center gap-2 pt-2 border-t border-neutral-200/80 dark:border-neutral-800 w-full">
+          <div
+            className="p-1.5 text-neutral-500 dark:text-neutral-400"
+            title={`${networkInfo?.interfaceName || 'Interface'} · ${networkInfo?.localIp || '—'}`}
+          >
+            <Wifi className="w-3.5 h-3.5 nw-accent-text" />
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const renderContent = (isMobile = false) => (
     <>
       {/* Top Header & Navigation */}
-      <div className="p-3">
-        {/* Logo Lockup - STRICT INVARIANT: Header text must remain untouched */}
+      <div className="p-3 overflow-y-auto">
         <div className="flex items-center justify-between px-2 py-2 mb-4">
           <div className="flex items-center gap-2.5">
             <img src="/favicon.svg" alt="NETWATCH" className="w-6 h-6 rounded shadow-xs shrink-0" />
             <div>
-              <div className="text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-100 leading-none">
+              <div className="text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-100 leading-none font-[family-name:var(--font-display)]">
                 NETWATCH
               </div>
               <div className="text-[10px] text-neutral-500 dark:text-neutral-400 leading-none mt-1">
-                Desktop Edition
+                {activeTheme.name}
               </div>
             </div>
           </div>
@@ -82,14 +161,14 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
 
         {/* Navigation Categories */}
         <nav className="space-y-4">
-          {/* OVERVIEW */}
           <div>
             <div className="px-2 text-[10px] font-semibold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider mb-1">
               Overview
             </div>
             <button
               onClick={() => handleNav('dashboard')}
-              className={navItemClass('dashboard')}
+              className={navItemClass('dashboard', false)}
+              style={activePage === 'dashboard' ? { color: 'var(--nw-accent)' } : undefined}
             >
               <div className="flex items-center gap-2.5">
                 <LayoutDashboard className="w-4 h-4" />
@@ -98,7 +177,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
             </button>
           </div>
 
-          {/* NETWORK */}
           <div>
             <div className="px-2 text-[10px] font-semibold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider mb-1">
               Network
@@ -106,7 +184,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
             <div className="space-y-0.5">
               <button
                 onClick={() => handleNav('devices')}
-                className={navItemClass('devices')}
+                className={navItemClass('devices', false)}
+                style={activePage === 'devices' ? { color: 'var(--nw-accent)' } : undefined}
               >
                 <div className="flex items-center gap-2.5">
                   <HardDrive className="w-4 h-4" />
@@ -127,7 +206,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
 
               <button
                 onClick={() => handleNav('network')}
-                className={navItemClass('network')}
+                className={navItemClass('network', false)}
+                style={activePage === 'network' ? { color: 'var(--nw-accent)' } : undefined}
               >
                 <div className="flex items-center gap-2.5">
                   <Network className="w-4 h-4" />
@@ -137,7 +217,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
 
               <button
                 onClick={() => handleNav('subnets')}
-                className={navItemClass('subnets')}
+                className={navItemClass('subnets', false)}
+                style={activePage === 'subnets' ? { color: 'var(--nw-accent)' } : undefined}
               >
                 <div className="flex items-center gap-2.5">
                   <Layers className="w-4 h-4" />
@@ -150,7 +231,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
 
               <button
                 onClick={() => handleNav('neighbors')}
-                className={navItemClass('neighbors')}
+                className={navItemClass('neighbors', false)}
+                style={activePage === 'neighbors' ? { color: 'var(--nw-accent)' } : undefined}
               >
                 <div className="flex items-center gap-2.5">
                   <Waypoints className="w-4 h-4" />
@@ -168,7 +250,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
 
               <button
                 onClick={() => handleNav('assets')}
-                className={navItemClass('assets')}
+                className={navItemClass('assets', false)}
+                style={activePage === 'assets' ? { color: 'var(--nw-accent)' } : undefined}
               >
                 <div className="flex items-center gap-2.5">
                   <Briefcase className="w-4 h-4" />
@@ -181,7 +264,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
 
               <button
                 onClick={() => handleNav('scanner')}
-                className={navItemClass('scanner')}
+                className={navItemClass('scanner', false)}
+                style={activePage === 'scanner' ? { color: 'var(--nw-accent)' } : undefined}
               >
                 <div className="flex items-center gap-2.5">
                   <Radar className="w-4 h-4" />
@@ -191,73 +275,83 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
             </div>
           </div>
 
-          {/* ACTIVITY */}
           <div>
             <div className="px-2 text-[10px] font-semibold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider mb-1">
-              Activity
+              Workspace
             </div>
-            <button
-              onClick={() => handleNav('events')}
-              className={navItemClass('events')}
-            >
-              <div className="flex items-center gap-2.5">
-                <Clock className="w-4 h-4" />
-                <span>Events</span>
-              </div>
-              <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">
-                {events.length}
-              </span>
-            </button>
+            <div className="space-y-0.5">
+              <button
+                onClick={() => handleNav('events')}
+                className={navItemClass('events', false)}
+                style={activePage === 'events' ? { color: 'var(--nw-accent)' } : undefined}
+              >
+                <div className="flex items-center gap-2.5">
+                  <Clock className="w-4 h-4" />
+                  <span>Events</span>
+                </div>
+                <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">
+                  {events.length}
+                </span>
+              </button>
+
+              <button
+                onClick={() => handleNav('themes')}
+                className={navItemClass('themes', false)}
+                style={activePage === 'themes' ? { color: 'var(--nw-accent)' } : undefined}
+              >
+                <div className="flex items-center gap-2.5">
+                  <Palette className="w-4 h-4" />
+                  <span>Themes</span>
+                </div>
+                <span className="text-[10px] font-mono text-neutral-500 dark:text-neutral-400">
+                  {THEME_CATALOG.length}
+                </span>
+              </button>
+            </div>
           </div>
         </nav>
       </div>
 
-      {/* Bottom Area: Privacy Badge, Settings, Interface Status */}
+      {/* Bottom Area */}
       <div className="p-3 border-t border-neutral-200 dark:border-neutral-800 space-y-2">
-        {/* Privacy Assurance Box */}
-        <div className="px-2.5 py-2 rounded bg-neutral-100 dark:bg-neutral-800/70 border border-neutral-200/80 dark:border-neutral-700/60 text-[11px]">
+        <div className="px-2.5 py-2 rounded-[var(--nw-radius)] bg-neutral-100 dark:bg-neutral-800/70 border border-neutral-200/80 dark:border-neutral-700/60 text-[11px]">
           <div className="flex items-center gap-1.5 text-neutral-800 dark:text-neutral-200 font-semibold mb-0.5">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            <span>Privacy Guaranteed</span>
+            <ShieldCheck className="w-3.5 h-3.5 nw-accent-text" />
+            <span>Local Engine</span>
           </div>
           <p className="text-[10px] text-neutral-500 dark:text-neutral-400 leading-tight">
-            100% local asset ledger. No cloud, telemetry, or external analytics.
+            Zero cloud or telemetry. Data stays on this host.
           </p>
         </div>
 
-        {/* Settings button */}
         <button
           onClick={() => handleNav('settings')}
-          className={navItemClass('settings')}
+          className={navItemClass('settings', false)}
+          style={activePage === 'settings' ? { color: 'var(--nw-accent)' } : undefined}
         >
           <div className="flex items-center gap-2.5">
             <Settings className="w-4 h-4" />
-            <span>Settings & Privacy</span>
+            <span>Settings &amp; Privacy</span>
           </div>
         </button>
 
-        {/* Active Interface Status */}
         <div className="px-2 pt-1 flex items-center justify-between text-[11px] text-neutral-500 dark:text-neutral-400 font-mono">
           <div className="flex items-center gap-1.5 truncate">
-            <Wifi className="w-3 h-3 text-emerald-500 shrink-0" />
+            <Wifi className="w-3 h-3 nw-accent-text shrink-0" />
             <span className="truncate">{networkInfo?.interfaceName || 'Detecting...'}</span>
           </div>
           <span className="tabular-nums shrink-0">{networkInfo?.localIp || '—'}</span>
         </div>
 
-        {/* Developer & Studio Identity Capsule */}
         <div className="pt-2 border-t border-neutral-200/80 dark:border-neutral-800">
-          <div className="px-2.5 py-1.5 rounded-md bg-neutral-200/60 dark:bg-neutral-800/60 border border-neutral-300/50 dark:border-neutral-700/70 flex items-center justify-between">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" title="Engine Active" />
-              <div className="min-w-0">
-                <div className="text-[10px] font-bold text-neutral-800 dark:text-neutral-200 truncate leading-tight flex items-center gap-1">
-                  <span>NETWATCH</span>
-                  <span className="font-mono text-[9px] font-normal text-neutral-500 dark:text-neutral-400">v0.2.0-alpha.1</span>
-                </div>
-                <div className="text-[9px] text-neutral-500 dark:text-neutral-400 truncate leading-tight">
-                  By <span className="font-semibold text-neutral-700 dark:text-neutral-300">Alwkala</span>
-                </div>
+          <div className="px-2.5 py-1.5 rounded-[var(--nw-radius)] bg-neutral-200/60 dark:bg-neutral-800/60 border border-neutral-300/50 dark:border-neutral-700/70 flex items-center justify-between">
+            <div className="min-w-0">
+              <div className="text-[10px] font-bold text-neutral-800 dark:text-neutral-200 truncate leading-tight flex items-center gap-1.5">
+                <span>NETWATCH</span>
+                <span className="font-mono text-[9px] font-normal text-neutral-500 dark:text-neutral-400">v0.2.0</span>
+              </div>
+              <div className="text-[9px] text-neutral-500 dark:text-neutral-400 truncate leading-tight">
+                By <span className="font-semibold text-neutral-700 dark:text-neutral-300">Alwkala</span>
               </div>
             </div>
             <a
@@ -265,7 +359,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
               target="_blank"
               rel="noopener noreferrer"
               className="p-1 text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-300/50 dark:hover:bg-neutral-700/50 rounded transition-colors"
-              title="View source on GitHub (alwkala/NETWATCH)"
+              title="View source on GitHub"
             >
               <Github className="w-3.5 h-3.5" />
             </a>
@@ -277,10 +371,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen = false, onMobileCl
 
   return (
     <>
-      {/* Desktop Persistent Sidebar */}
-      <aside className="hidden md:flex w-56 shrink-0 bg-neutral-50 dark:bg-neutral-900/90 border-r border-neutral-200 dark:border-neutral-800 flex-col justify-between select-none">
-        {renderContent(false)}
-      </aside>
+      {/* Desktop Sidebar (Full 224px or Slim 64px Icon Rail) */}
+      {!hideDesktop && (
+        <aside
+          className={`hidden md:flex shrink-0 nw-surface border-r border-neutral-200 dark:border-neutral-800 flex-col justify-between select-none transition-all duration-150 ${
+            compactRail ? 'w-16' : 'w-56'
+          }`}
+          style={{ borderRadius: 0 }}
+        >
+          {compactRail ? renderCompactRail() : renderContent(false)}
+        </aside>
+      )}
 
       {/* Mobile Backdrop Overlay */}
       {mobileOpen && (

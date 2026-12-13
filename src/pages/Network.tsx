@@ -35,9 +35,9 @@ export const Network: React.FC = () => {
   const onlineDevices = devices.filter(d => d.status === 'online' && d.id !== routerDevice.id && d.id !== switchDevice?.id);
 
   return (
-    <div className="p-6 space-y-6 max-w-6xl mx-auto">
+    <div className="space-y-4 max-w-[1440px] mx-auto" style={{ padding: 'var(--nw-shell-pad)' }}>
       {/* Header Overview */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-neutral-200 dark:border-neutral-800">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2.5 border-b border-neutral-200 dark:border-neutral-800">
         <div>
           <div className="flex items-center gap-2">
             <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">
@@ -145,14 +145,14 @@ export const Network: React.FC = () => {
 
       {/* Main Tab Content */}
       {selectedSubnetTab === 'topology' && (
-        <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-lg p-6 space-y-6 shadow-xs transition-colors">
-          <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
+        <div className="nw-surface border p-4 space-y-4 shadow-xs transition-colors">
+          <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-2.5">
             <div>
               <h3 className="text-sm font-bold text-neutral-900 dark:text-neutral-100">
                 Network Topology Architecture
               </h3>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                Conceptual local physical & logical hierarchy. Click any connected node to inspect.
+                Conceptual local physical &amp; logical hierarchy. Click any connected node to inspect.
               </p>
             </div>
             <span className="text-xs font-mono text-neutral-400">
@@ -161,7 +161,7 @@ export const Network: React.FC = () => {
           </div>
 
           {/* Technical Diagram Container */}
-          <div className="py-4 flex flex-col items-center overflow-x-auto">
+          <div className="py-2 flex flex-col items-center overflow-x-auto">
             {/* 1. INTERNET NODE */}
             <div className="flex flex-col items-center">
               <div className="px-5 py-2.5 rounded-md bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 flex flex-col items-center gap-1 text-xs font-semibold text-neutral-800 dark:text-neutral-200 shadow-2xs">
@@ -180,7 +180,7 @@ export const Network: React.FC = () => {
                 )}
               </div>
               {/* Connector line */}
-              <div className="w-px h-8 bg-neutral-300 dark:bg-neutral-700" />
+              <div className="w-px h-5 bg-neutral-300 dark:bg-neutral-700" />
             </div>
 
             {/* 2. ROUTER NODE */}
@@ -191,7 +191,7 @@ export const Network: React.FC = () => {
                     selectDevice(routerDevice.id);
                   }
                 }}
-                className={`px-5 py-3 rounded-md bg-white dark:bg-neutral-900 border-2 border-neutral-300 dark:border-neutral-700 ${
+                className={`px-4 py-2.5 rounded-md bg-white dark:bg-neutral-900 border-2 border-neutral-300 dark:border-neutral-700 ${
                   routerDevice.id ? 'hover:border-emerald-500 dark:hover:border-emerald-500 cursor-pointer' : 'cursor-default'
                 } flex items-center gap-3 text-left transition-colors group shadow-xs`}
               >
@@ -208,7 +208,7 @@ export const Network: React.FC = () => {
                 </div>
               </button>
               {/* Connector line */}
-              <div className="w-px h-8 bg-neutral-300 dark:bg-neutral-700" />
+              <div className="w-px h-5 bg-neutral-300 dark:bg-neutral-700" />
             </div>
 
             {/* 3. SWITCH / ACCESS POINT TIER */}
@@ -216,20 +216,20 @@ export const Network: React.FC = () => {
               <div className="flex flex-col items-center">
                 <button
                   onClick={() => selectDevice(switchDevice.id)}
-                  className="px-4 py-2 rounded-md bg-neutral-50 dark:bg-neutral-800/80 border border-neutral-300 dark:border-neutral-700 hover:border-neutral-400 flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 transition-colors"
+                  className="px-4 py-1.5 rounded-md bg-neutral-50 dark:bg-neutral-800/80 border border-neutral-300 dark:border-neutral-700 hover:border-neutral-400 flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 transition-colors"
                 >
                   <NetworkIcon className="w-3.5 h-3.5 text-neutral-500" />
                   <span className="font-semibold">{switchDevice.name}</span>
                   <span className="font-mono text-[11px] text-neutral-400">({switchDevice.ip})</span>
                 </button>
-                <div className="w-px h-6 bg-neutral-300 dark:bg-neutral-700" />
+                <div className="w-px h-5 bg-neutral-300 dark:bg-neutral-700" />
               </div>
             )}
 
             {/* 4. BUS / FAN-OUT TO CONNECTED DEVICES */}
-            <div className="w-full max-w-4xl">
+            <div className="w-full">
               {/* Horizontal crossbar */}
-              <div className="h-px bg-neutral-300 dark:bg-neutral-700 w-full mb-6 relative">
+              <div className="h-px bg-neutral-300 dark:bg-neutral-700 w-full mb-4 relative">
                 <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 px-2 bg-white dark:bg-neutral-900 text-[10px] font-mono text-neutral-400">
                   {networkInfo?.subnet || 'Local Subnet'} Broadcast Domain
                 </span>
@@ -272,19 +272,19 @@ export const Network: React.FC = () => {
 
       {/* Network Interfaces Tab */}
       {selectedSubnetTab === 'interfaces' && (
-        <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-lg p-5 space-y-4 shadow-xs transition-colors">
+        <div className="nw-surface border p-4 space-y-3 shadow-xs transition-colors">
           <div className="border-b border-neutral-100 dark:border-neutral-800 pb-2">
             <h3 className="text-sm font-bold text-neutral-900 dark:text-neutral-100">
-              Host Network Adapters & Interfaces
+              Host Network Adapters &amp; Interfaces
             </h3>
             <p className="text-xs text-neutral-500 dark:text-neutral-400">
               Physical and virtual network interfaces detected on this host.
             </p>
           </div>
 
-          <div className="space-y-3">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             {(networkInfo?.interfaces?.length ?? 0) === 0 ? (
-              <div className="text-xs text-neutral-400 py-6 text-center">
+              <div className="lg:col-span-2 text-xs text-neutral-400 py-6 text-center">
                 No network interfaces detected.
               </div>
             ) : networkInfo?.interfaces.map(iface => {
@@ -292,7 +292,7 @@ export const Network: React.FC = () => {
               return (
                 <div
                   key={iface.id}
-                  className={`p-4 rounded-md border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  className={`p-3.5 rounded-md border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                     isConn
                       ? 'bg-neutral-50 dark:bg-neutral-800/60 border-neutral-300 dark:border-neutral-700'
                       : 'bg-neutral-50/50 dark:bg-neutral-900/40 border-neutral-200 dark:border-neutral-800 opacity-60'
@@ -377,7 +377,7 @@ export const Network: React.FC = () => {
           : '—';
 
         return (
-          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-lg p-5 space-y-4 shadow-xs transition-colors">
+          <div className="nw-surface border p-4 space-y-3 shadow-xs transition-colors">
             <div className="border-b border-neutral-100 dark:border-neutral-800 pb-2">
               <h3 className="text-sm font-bold text-neutral-900 dark:text-neutral-100">
                 IPv4 Subnet Address Space {subnetPrefix ? `(${subnetPrefix}1 — ${subnetPrefix}254)` : ''}

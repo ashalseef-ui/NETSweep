@@ -8,7 +8,8 @@ export type EventType =
   | 'device_merged'
   | 'subnet_added'
   | 'neighbor_conflict'
-  | 'asset_updated';
+  | 'asset_updated'
+  | 'snmp_poll';
 
 export interface NetworkEvent {
   id: string;

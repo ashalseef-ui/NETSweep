@@ -5,6 +5,8 @@ import { NetworkEvent } from '../types/events';
 import { CreateSubnetInput, SubnetRecord, UpdateSubnetInput } from '../types/subnet';
 import { NeighborSnapshot } from '../types/neighbor';
 import { AssetSummary } from '../types/asset';
+import { EngineCapabilities } from '../types/settings';
+import { CreateSnmpTargetInput, SnmpPollSnapshot } from '../types/snmp';
 import { NetworkService } from '../services/NetworkService';
 import { HttpNetworkService } from '../services/HttpNetworkService';
 
@@ -18,6 +20,7 @@ export type AppPage =
   | 'assets'
   | 'scanner'
   | 'events'
+  | 'themes'
   | 'settings';
 
 interface ScanProgressInfo {
@@ -34,6 +37,8 @@ interface NetworkContextType {
   events: NetworkEvent[];
   subnets: SubnetRecord[];
   neighbors: NeighborSnapshot | null;
+  snmpSnapshot: SnmpPollSnapshot | null;
+  capabilities: EngineCapabilities | null;
   assetSummary: AssetSummary | null;
   selectedDevice: Device | null;
   selectedDeviceId: string | null;
@@ -55,6 +60,9 @@ interface NetworkContextType {
   updateSubnet: (id: string, updates: UpdateSubnetInput) => Promise<void>;
   deleteSubnet: (id: string) => Promise<void>;
   refreshNeighbors: () => Promise<void>;
+  addSnmpTarget: (input: CreateSnmpTargetInput) => Promise<void>;
+  deleteSnmpTarget: (id: string) => Promise<void>;
+  pollSnmpTargets: () => Promise<{ reachableSwitches: number; enrichedDevices: number }>;
   updateDevice: (id: string, updates: Partial<Device>) => Promise<void>;
   mergeDevices: (targetId: string, sourceId: string) => Promise<void>;
   pingDevice: (ip: string) => Promise<{ success: boolean; latencyMs: number }>;
@@ -76,6 +84,8 @@ export const NetworkProvider: React.FC<{
   const [events, setEvents] = useState<NetworkEvent[]>([]);
   const [subnets, setSubnets] = useState<SubnetRecord[]>([]);
   const [neighbors, setNeighbors] = useState<NeighborSnapshot | null>(null);
+  const [snmpSnapshot, setSnmpSnapshot] = useState<SnmpPollSnapshot | null>(null);
+  const [capabilities, setCapabilities] = useState<EngineCapabilities | null>(null);
   const [assetSummary, setAssetSummary] = useState<AssetSummary | null>(null);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
   const [activePage, setActivePage] = useState<AppPage>('dashboard');
@@ -94,13 +104,15 @@ export const NetworkProvider: React.FC<{
   const [error, setError] = useState<string | null>(startupError ?? null);
 
   const syncPostScan = useCallback(async () => {
-    const [devs, net, evts, subs, nbrs, assets] = await Promise.all([
+    const [devs, net, evts, subs, nbrs, assets, snmp, caps] = await Promise.all([
       service.getDevices(),
       service.getNetworkInfo(),
       service.getEvents(),
       service.getSubnets ? service.getSubnets().catch(() => []) : Promise.resolve([]),
       service.getNeighbors ? service.getNeighbors().catch(() => null) : Promise.resolve(null),
       service.getAssetSummary ? service.getAssetSummary().catch(() => null) : Promise.resolve(null),
+      service.getSnmpSnapshot ? service.getSnmpSnapshot().catch(() => null) : Promise.resolve(null),
+      service.getCapabilities ? service.getCapabilities().catch(() => null) : Promise.resolve(null),
     ]);
     setDevices(devs);
     setNetworkInfo(net);
@@ -108,6 +120,8 @@ export const NetworkProvider: React.FC<{
     setSubnets(subs);
     setNeighbors(nbrs);
     setAssetSummary(assets);
+    if (snmp) setSnmpSnapshot(snmp);
+    if (caps) setCapabilities(caps);
   }, [service]);
 
   const attachRunningScan = useCallback(
@@ -273,6 +287,34 @@ export const NetworkProvider: React.FC<{
     setNeighbors(snap);
   }, [service]);
 
+  const addSnmpTarget = useCallback(
+    async (input: CreateSnmpTargetInput) => {
+      if (!service.addSnmpTarget || !service.getSnmpSnapshot) return;
+      await service.addSnmpTarget(input);
+      setSnmpSnapshot(await service.getSnmpSnapshot());
+    },
+    [service]
+  );
+
+  const deleteSnmpTarget = useCallback(
+    async (id: string) => {
+      if (!service.deleteSnmpTarget || !service.getSnmpSnapshot) return;
+      await service.deleteSnmpTarget(id);
+      setSnmpSnapshot(await service.getSnmpSnapshot());
+    },
+    [service]
+  );
+
+  const pollSnmpTargets = useCallback(async () => {
+    if (!service.pollSnmpTargets) {
+      return { reachableSwitches: 0, enrichedDevices: 0 };
+    }
+    const res = await service.pollSnmpTargets();
+    setSnmpSnapshot(res.snapshot);
+    await syncPostScan();
+    return { reachableSwitches: res.reachableSwitches, enrichedDevices: res.enrichedDevices };
+  }, [service, syncPostScan]);
+
   const updateDevice = useCallback(
     async (id: string, updates: Partial<Device>) => {
       try {
@@ -322,8 +364,9 @@ export const NetworkProvider: React.FC<{
   const scanDevicePorts = useCallback(
     async (id: string) => {
       const openPorts = await service.scanDevicePorts(id);
+      const updated = await service.getDevice(id).catch(() => undefined);
       setDevices(prev =>
-        prev.map(d => (d.id === id ? { ...d, services: openPorts } : d))
+        prev.map(d => (d.id === id ? updated || { ...d, services: openPorts } : d))
       );
       return openPorts;
     },
@@ -346,6 +389,8 @@ export const NetworkProvider: React.FC<{
         events,
         subnets,
         neighbors,
+        snmpSnapshot,
+        capabilities,
         assetSummary,
         selectedDevice,
         selectedDeviceId,
@@ -366,6 +411,9 @@ export const NetworkProvider: React.FC<{
         updateSubnet,
         deleteSubnet,
         refreshNeighbors,
+        addSnmpTarget,
+        deleteSnmpTarget,
+        pollSnmpTargets,
         updateDevice,
         mergeDevices,
         pingDevice,

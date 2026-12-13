@@ -1,10 +1,11 @@
 import { Device, DeviceEvent, DeviceService } from '../types/device';
 import { NetworkInfo, ScanResult } from '../types/network';
 import { NetworkEvent } from '../types/events';
-import { AppSettings, DatabaseStats, MaintenanceResult, PruneResult } from '../types/settings';
+import { AppSettings, DatabaseStats, EngineCapabilities, MaintenanceResult, PruneResult } from '../types/settings';
 import { CreateSubnetInput, SubnetRecord, UpdateSubnetInput } from '../types/subnet';
 import { NeighborSnapshot } from '../types/neighbor';
 import { AssetSummary } from '../types/asset';
+import { CreateSnmpTargetInput, SnmpPollSnapshot, SnmpTargetView } from '../types/snmp';
 
 export type ScanProgressCallback = (progress: number, scanned: number, total: number, found: number) => void;
 
@@ -49,13 +50,19 @@ export interface NetworkService {
   updateSubnet?(id: string, updates: UpdateSubnetInput): Promise<SubnetRecord>;
   deleteSubnet?(id: string): Promise<void>;
 
-  // Live Neighbor Discovery
+  // Live Neighbor Discovery & Switch SNMP / LLDP / CDP
   getNeighbors?(): Promise<NeighborSnapshot>;
+  getSnmpSnapshot?(): Promise<SnmpPollSnapshot>;
+  addSnmpTarget?(input: CreateSnmpTargetInput): Promise<SnmpTargetView>;
+  deleteSnmpTarget?(id: string): Promise<void>;
+  pollSnmpTargets?(): Promise<{ snapshot: SnmpPollSnapshot; reachableSwitches: number; enrichedDevices: number }>;
 
   // Asset Management
   getAssetSummary?(): Promise<AssetSummary>;
   getAssetsExportUrl?(format: 'csv' | 'json'): string;
 
+  // Capabilities & Storage
+  getCapabilities?(): Promise<EngineCapabilities>;
   getSettings?(): Promise<AppSettings>;
   updateSettings?(settings: Partial<AppSettings>): Promise<AppSettings>;
   getDatabaseStats?(): Promise<DatabaseStats>;

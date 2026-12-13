@@ -49,9 +49,9 @@ export const Events: React.FC = () => {
   }, [events, filterType, deferredSearch]);
 
   return (
-    <div className="p-6 space-y-4 max-w-5xl mx-auto">
+    <div className="space-y-3 max-w-[1440px] mx-auto" style={{ padding: 'var(--nw-shell-pad)' }}>
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-neutral-200 dark:border-neutral-800">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-neutral-200 dark:border-neutral-800">
         <div>
           <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">
             Network Activity Log
@@ -137,11 +137,11 @@ export const Events: React.FC = () => {
                         linkedDeviceId ? 'cursor-pointer group' : ''
                       }`}
                     >
-                      <td className="py-3 px-4 font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">
+                      <td className="py-2 px-3.5 font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">
                         {evt.timestamp}
                       </td>
 
-                      <td className="py-3 px-4">
+                      <td className="py-2 px-3.5">
                         <span className="inline-flex items-center gap-1.5 font-medium">
                           <span
                             className={`w-2 h-2 rounded-full shrink-0 ${
@@ -160,7 +160,7 @@ export const Events: React.FC = () => {
                         </span>
                       </td>
 
-                      <td className="py-3 px-4">
+                      <td className="py-2 px-3.5">
                         {evt.deviceName ? (
                           <div>
                             <div className="font-semibold text-neutral-900 dark:text-neutral-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
@@ -177,7 +177,7 @@ export const Events: React.FC = () => {
                         )}
                       </td>
 
-                      <td className="py-3 px-4 text-neutral-600 dark:text-neutral-400 hidden md:table-cell text-[11px]">
+                      <td className="py-2 px-3.5 text-neutral-600 dark:text-neutral-400 hidden md:table-cell text-[11px]">
                         {evt.details}
                       </td>
 

@@ -21,6 +21,7 @@ export interface DeviceService {
   protocol: 'TCP' | 'UDP';
   service: string;
   status: 'Open' | 'Closed' | 'Filtered';
+  banner?: string;
 }
 
 export interface DeviceEvent {
@@ -30,7 +31,22 @@ export interface DeviceEvent {
   description: string;
 }
 
-export type DiscoverySource = 'ARP' | 'ICMP' | 'TCP' | 'NBNS' | 'mDNS' | 'SSDP' | 'rDNS';
+export type DiscoverySource =
+  | 'ARP'
+  | 'ICMP'
+  | 'TCP'
+  | 'NBNS'
+  | 'mDNS'
+  | 'SSDP'
+  | 'rDNS'
+  | 'TLS'
+  | 'HTTP'
+  | 'SSH'
+  | 'Banner'
+  | 'SNMP'
+  | 'LLDP'
+  | 'CDP'
+  | 'Nmap';
 
 export interface DiscoveryEvidence {
   id?: number;

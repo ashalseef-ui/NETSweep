@@ -61,20 +61,20 @@ export const Devices: React.FC = () => {
   }
 
   return (
-    <div className="p-6 space-y-4 max-w-7xl mx-auto">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-neutral-200 dark:border-neutral-800">
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">
-              Devices Inventory
-            </h2>
-            <span className="text-xs font-mono text-neutral-500 px-2 py-0.5 bg-neutral-100 dark:bg-neutral-800 rounded">
-              {devices.length} devices
+    <div className="space-y-3.5 max-w-[1440px] mx-auto" style={{ padding: 'var(--nw-shell-pad)' }}>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-neutral-200 dark:border-neutral-800">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h2 className="text-lg font-bold font-[family-name:var(--font-display)] text-neutral-900 dark:text-neutral-100">
+            Devices Inventory
+          </h2>
+          <span className="text-xs font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">
+            {devices.length} total · {onlineCount} online · {offlineCount} offline · {newCount} new
+          </span>
+          {networkInfo?.subnet && (
+            <span className="text-xs font-mono text-neutral-400">
+              ({networkInfo.subnet})
             </span>
-          </div>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400">
-            {onlineCount} online · {offlineCount} offline · {newCount} new on {networkInfo?.subnet || 'local subnet'}
-          </p>
+          )}
         </div>
       </div>
 

@@ -6,14 +6,20 @@ import type {
   DatabaseStats,
   DevicePatch,
   DeviceService,
+  DiscoveryEvidence,
   MaintenanceResult,
   Settings,
+  SnmpLinkNeighbor,
+  SnmpPollSnapshot,
+  SnmpPortMapping,
+  SnmpTargetRecord,
   SubnetRecord,
   WireDevice,
   WireEvent,
 } from './types.ts';
 import { computeAssetSummary, sanitizeAssetPatch } from './assets.ts';
 import { ipMatchesCidr, parseCidr } from './subnets.ts';
+import { SqliteStorageBackend } from './sqliteStore.ts';
 
 interface LedgerState {
   devices: WireDevice[];
@@ -21,6 +27,12 @@ interface LedgerState {
   subnets: SubnetRecord[];
   settings: Settings;
   scanCount: number;
+  snmpTargets?: SnmpTargetRecord[];
+  snmpTopology?: {
+    portMappings: SnmpPortMapping[];
+    linkNeighbors: SnmpLinkNeighbor[];
+    lastPolledAt?: string;
+  };
 }
 
 function resolveDataDir(): string {
@@ -47,34 +59,95 @@ export function defaultSettings(): Settings {
     notifyNetworkChange: true,
     launchAtStartup: false,
     startMinimized: false,
+    useNmapWorker: false,
   };
 }
 
+function normalizeMac(mac: string | undefined): string {
+  if (!mac) return '';
+  return mac.trim().toLowerCase().replace(/-/g, ':');
+}
+
 export class LedgerStore {
+  private sqlite: SqliteStorageBackend | null = null;
   private state: LedgerState;
+  private snmpTargets: SnmpTargetRecord[] = [];
+  private snmpTopology: {
+    portMappings: SnmpPortMapping[];
+    linkNeighbors: SnmpLinkNeighbor[];
+    lastPolledAt?: string;
+  } = { portMappings: [], linkNeighbors: [] };
 
   constructor() {
+    this.sqlite = SqliteStorageBackend.tryCreate(DATA_DIR);
     this.state = this.load();
   }
 
-  private load(): LedgerState {
+  private readJsonFile(): Partial<LedgerState> | null {
     try {
       if (fs.existsSync(DB_FILE)) {
         const raw = fs.readFileSync(DB_FILE, 'utf-8');
-        const parsed = JSON.parse(raw) as LedgerState;
+        const parsed = JSON.parse(raw) as Partial<LedgerState>;
         if (parsed && Array.isArray(parsed.devices) && Array.isArray(parsed.events)) {
-          return {
-            devices: parsed.devices,
-            events: parsed.events,
-            subnets: Array.isArray(parsed.subnets) ? parsed.subnets : [],
-            settings: { ...defaultSettings(), ...(parsed.settings || {}) },
-            scanCount: typeof parsed.scanCount === 'number' ? parsed.scanCount : 0,
-          };
+          return parsed;
         }
       }
     } catch {
-      // ignore corrupted ledger and start clean
+      // ignore corrupted JSON ledger
     }
+    return null;
+  }
+
+  private load(): LedgerState {
+    if (this.sqlite) {
+      if (!this.sqlite.hasBeenInitialized()) {
+        const legacy = this.readJsonFile();
+        const initial: LedgerState = {
+          devices: legacy?.devices || [],
+          events: legacy?.events || [],
+          subnets: Array.isArray(legacy?.subnets) ? legacy.subnets : [],
+          settings: { ...defaultSettings(), ...(legacy?.settings || {}) },
+          scanCount: typeof legacy?.scanCount === 'number' ? legacy.scanCount : 0,
+        };
+        this.sqlite.persistAll(initial);
+        if (Array.isArray(legacy?.snmpTargets)) {
+          for (const t of legacy.snmpTargets) {
+            this.sqlite.upsertSnmpTarget(t);
+          }
+        }
+        if (legacy?.snmpTopology) {
+          this.sqlite.saveSnmpTopology(
+            legacy.snmpTopology.portMappings || [],
+            legacy.snmpTopology.linkNeighbors || [],
+            legacy.snmpTopology.lastPolledAt || new Date().toISOString()
+          );
+        }
+      }
+      const loaded = this.sqlite.loadState(defaultSettings());
+      this.snmpTargets = this.sqlite.getSnmpTargets();
+      this.snmpTopology = this.sqlite.loadSnmpTopology();
+      return {
+        devices: loaded.devices,
+        events: loaded.events,
+        subnets: loaded.subnets,
+        settings: { ...defaultSettings(), ...(loaded.settings || {}) },
+        scanCount: loaded.scanCount,
+      };
+    }
+
+    const legacy = this.readJsonFile();
+    if (legacy) {
+      this.snmpTargets = Array.isArray(legacy.snmpTargets) ? legacy.snmpTargets : [];
+      this.snmpTopology = legacy.snmpTopology || { portMappings: [], linkNeighbors: [] };
+      return {
+        devices: legacy.devices || [],
+        events: legacy.events || [],
+        subnets: Array.isArray(legacy.subnets) ? legacy.subnets : [],
+        settings: { ...defaultSettings(), ...(legacy.settings || {}) },
+        scanCount: typeof legacy.scanCount === 'number' ? legacy.scanCount : 0,
+      };
+    }
+
     const empty: LedgerState = {
       devices: [],
       events: [],
@@ -86,10 +159,27 @@ export class LedgerStore {
     return empty;
   }
 
+  public getStorageEngine(): 'sqlite' | 'json' {
+    return this.sqlite ? 'sqlite' : 'json';
+  }
+
   public persist(next: LedgerState = this.state): void {
+    if (this.sqlite) {
+      try {
+        this.sqlite.persistAll(next);
+        return;
+      } catch {
+        // fallback if SQLite write errors occur
+      }
+    }
     try {
       fs.mkdirSync(DATA_DIR, { recursive: true });
-      fs.writeFileSync(DB_FILE, JSON.stringify(next, null, 2), 'utf-8');
+      const payload: LedgerState = {
+        ...next,
+        snmpTargets: this.snmpTargets,
+        snmpTopology: this.snmpTopology,
+      };
+      fs.writeFileSync(DB_FILE, JSON.stringify(payload, null, 2), 'utf-8');
     } catch {
       // ignore write failures in read-only environments
     }
@@ -199,7 +289,18 @@ export class LedgerStore {
           });
         }
 
-        // Preserve user customAlias, type if user edited, trustStatus, notes, and asset fields
+        // Preserve user customAlias, type if user edited, trustStatus, notes, and manual asset fields
+        const mergedAsset =
+          prev.asset || host.asset
+            ? {
+                ...(host.asset || {}),
+                ...(prev.asset || {}),
+                model: prev.asset?.model || host.asset?.model,
+                switchPort: prev.asset?.switchPort || host.asset?.switchPort,
+                vlanId: prev.asset?.vlanId || host.asset?.vlanId,
+              }
+            : undefined;
+
         this.state.devices[existingIdx] = {
           ...prev,
           name: prev.name === prev.ip && host.name !== host.ip ? host.name : prev.name,
@@ -213,9 +314,11 @@ export class LedgerStore {
           isRouted: host.isRouted ?? prev.isRouted,
           lastSeen: now,
           latencyMs: host.latencyMs,
+          os: prev.os || host.os,
           subnetId: host.subnetId ?? prev.subnetId,
           subnetCidr: host.subnetCidr ?? prev.subnetCidr,
           vlanId: prev.vlanId ?? host.vlanId,
+          asset: mergedAsset,
           services: host.services && host.services.length > 0 ? host.services : prev.services,
           evidence: mergedEvidence,
           history: nextHistory.slice(0, 50),
@@ -343,10 +446,33 @@ export class LedgerStore {
     return { ...updated };
   }
 
-  public updateDeviceServices(id: string, services: DeviceService[]): WireDevice | undefined {
+  public updateDeviceServices(
+    id: string,
+    services: DeviceService[],
+    extraEvidence: DiscoveryEvidence[] = [],
+    osHint?: string,
+    modelHint?: string
+  ): WireDevice | undefined {
     const idx = this.state.devices.findIndex(d => d.id === id);
     if (idx === -1) return undefined;
-    this.state.devices[idx] = { ...this.state.devices[idx], services };
+    const prev = this.state.devices[idx];
+    const mergedEvidence = [...extraEvidence, ...(prev.evidence || [])].filter(
+      (ev, i, arr) => arr.findIndex(x => x.source === ev.source && x.key === ev.key && x.value === ev.value) === i
+    );
+    const updatedAsset = modelHint
+      ? {
+          ...(prev.asset || {}),
+          model: prev.asset?.model || modelHint,
+        }
+      : prev.asset;
+
+    this.state.devices[idx] = {
+      ...prev,
+      services,
+      evidence: mergedEvidence,
+      os: prev.os || osHint,
+      asset: updatedAsset,
+    };
     this.persist();
     return { ...this.state.devices[idx] };
   }
@@ -501,35 +627,181 @@ export class LedgerStore {
     return true;
   }
 
+  // --- SNMP Targets & Switch Topology ---
+
+  public getSnmpTargets(): SnmpTargetRecord[] {
+    return this.snmpTargets.map(t => ({ ...t }));
+  }
+
+  public getSnmpSnapshot(): SnmpPollSnapshot {
+    return {
+      targets: this.snmpTargets.map(({ community, ...rest }) => ({
+        ...rest,
+        hasCommunity: Boolean(community),
+      })),
+      portMappings: this.snmpTopology.portMappings.map(m => ({ ...m })),
+      linkNeighbors: this.snmpTopology.linkNeighbors.map(l => ({ ...l })),
+      lastPolledAt: this.snmpTopology.lastPolledAt,
+    };
+  }
+
+  public addOrUpdateSnmpTarget(input: {
+    id?: string;
+    name: string;
+    ip: string;
+    community: string;
+    port?: number;
+    enabled?: boolean;
+  }): SnmpTargetRecord {
+    const ip = input.ip.trim();
+    if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip) || ip.split('.').some(o => Number(o) > 255)) {
+      throw new Error(`Invalid SNMP switch IPv4 address: ${input.ip}`);
+    }
+    const port = input.port && input.port >= 1 && input.port <= 65535 ? Math.floor(input.port) : 161;
+    const community = input.community.trim() || 'public';
+    const existing = this.snmpTargets.find(t => (input.id ? t.id === input.id : t.ip === ip));
+    const record: SnmpTargetRecord = {
+      id: existing?.id || `snmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: input.name.trim() || existing?.name || `Switch ${ip}`,
+      ip,
+      community: community || existing?.community || 'public',
+      port,
+      enabled: input.enabled !== undefined ? input.enabled : existing ? existing.enabled : true,
+      lastPolledAt: existing?.lastPolledAt,
+      sysName: existing?.sysName,
+      sysDescr: existing?.sysDescr,
+    };
+
+    if (existing) {
+      this.snmpTargets = this.snmpTargets.map(t => (t.id === existing.id ? record : t));
+    } else {
+      this.snmpTargets.push(record);
+    }
+
+    if (this.sqlite) {
+      this.sqlite.upsertSnmpTarget(record);
+    } else {
+      this.persist();
+    }
+    return { ...record };
+  }
+
+  public removeSnmpTarget(id: string): boolean {
+    const before = this.snmpTargets.length;
+    this.snmpTargets = this.snmpTargets.filter(t => t.id !== id);
+    if (this.snmpTargets.length === before) return false;
+    if (this.sqlite) {
+      this.sqlite.deleteSnmpTarget(id);
+    } else {
+      this.persist();
+    }
+    return true;
+  }
+
+  public saveSnmpPollResults(
+    updatedTargets: SnmpTargetRecord[],
+    portMappings: SnmpPortMapping[],
+    linkNeighbors: SnmpLinkNeighbor[],
+    polledAt: string
+  ): number {
+    for (const target of updatedTargets) {
+      this.snmpTargets = this.snmpTargets.map(t => (t.id === target.id ? { ...target } : t));
+      if (this.sqlite) {
+        this.sqlite.upsertSnmpTarget(target);
+      }
+    }
+
+    this.snmpTopology = { portMappings, linkNeighbors, lastPolledAt: polledAt };
+    if (this.sqlite) {
+      this.sqlite.saveSnmpTopology(portMappings, linkNeighbors, polledAt);
+    }
+
+    // Automatically enrich matching inventory devices with switch port, VLAN, and SNMP evidence
+    const mappingByMac = new Map<string, SnmpPortMapping>();
+    for (const m of portMappings) {
+      mappingByMac.set(normalizeMac(m.mac), m);
+    }
+
+    let enrichedCount = 0;
+    this.state.devices = this.state.devices.map(dev => {
+      const m = mappingByMac.get(normalizeMac(dev.mac));
+      if (!m) return dev;
+      enrichedCount += 1;
+
+      const switchPortLabel = `${m.switchName} · ${m.portName}`;
+      const existingSwitchPort = dev.asset?.switchPort;
+      const shouldUpdateSwitchPort =
+        !existingSwitchPort || existingSwitchPort.startsWith(`${m.switchName} · `);
+
+      const snmpEvidence: DiscoveryEvidence = {
+        source: 'SNMP',
+        ip: m.switchIp,
+        mac: dev.mac,
+        key: 'switch_port',
+        value: m.vlanId ? `${switchPortLabel} (VLAN ${m.vlanId})` : switchPortLabel,
+        observedAt: polledAt,
+      };
+      const mergedEvidence = [snmpEvidence, ...(dev.evidence || [])].filter(
+        (ev, i, arr) => arr.findIndex(x => x.source === ev.source && x.key === ev.key && x.value === ev.value) === i
+      );
+
+      return {
+        ...dev,
+        vlanId: dev.vlanId || m.vlanId,
+        asset: {
+          ...(dev.asset || {}),
+          switchPort: shouldUpdateSwitchPort ? switchPortLabel : existingSwitchPort,
+          vlanId: dev.asset?.vlanId || m.vlanId,
+        },
+        evidence: mergedEvidence,
+      };
+    });
+
+    this.persist();
+    return enrichedCount;
+  }
+
   public getAssetSummary(): AssetSummary {
     return computeAssetSummary(this.state.devices);
   }
 
   public getDatabaseStats(): DatabaseStats {
     let fileSizeBytes = 0;
-    try {
-      if (fs.existsSync(DB_FILE)) {
-        fileSizeBytes = fs.statSync(DB_FILE).size;
+    if (this.sqlite) {
+      fileSizeBytes = this.sqlite.getFileSizeBytes();
+    } else {
+      try {
+        if (fs.existsSync(DB_FILE)) {
+          fileSizeBytes = fs.statSync(DB_FILE).size;
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
     return {
-      dbPath: DB_FILE,
+      dbPath: this.sqlite ? this.sqlite.dbPath : DB_FILE,
       fileSizeBytes,
       deviceCount: this.state.devices.length,
       eventCount: this.state.events.length,
       scanCount: this.state.scanCount,
       subnetCount: this.state.subnets.length,
       walEnabled: true,
+      storageEngine: this.getStorageEngine(),
     };
   }
 
   public vacuum(): MaintenanceResult {
     this.persist();
+    if (this.sqlite) {
+      this.sqlite.vacuum();
+      return {
+        success: true,
+        message: 'SQLite WAL checkpointed and database vacuumed.',
+      };
+    }
     return {
       success: true,
-      message: 'Local ledger compacted and written to disk.',
+      message: 'Local JSON ledger compacted and written to disk.',
     };
   }
 
@@ -540,6 +812,13 @@ export class LedgerStore {
         return { success: false, message: 'Integrity check detected duplicate or invalid device ID.' };
       }
       ids.add(d.id);
+    }
+    if (this.sqlite) {
+      const check = this.sqlite.integrityCheck();
+      return {
+        success: check.ok,
+        message: `SQLite PRAGMA integrity_check: ${check.detail}`,
+      };
     }
     return { success: true, message: 'Integrity check result: ok' };
   }

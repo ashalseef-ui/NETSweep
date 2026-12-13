@@ -5,8 +5,11 @@ import type {
   DeviceService,
   DeviceType,
   DiscoveryEvidence,
+  EngineCapabilities,
   NeighborSnapshot,
   NetworkInfo,
+  SnmpPollSnapshot,
+  SnmpTargetRecord,
   SubnetRecord,
   WireDevice,
   WireScanResult,
@@ -30,6 +33,9 @@ import {
 import { isRandomizedMac, lookupVendor } from './oui.ts';
 import { buildAutoSubnets, enumerateCidrTargets, ipMatchesCidr, parseCidr } from './subnets.ts';
 import { collectLiveNeighbors } from './neighbors.ts';
+import { grabServiceBanners } from './banners.ts';
+import { pollSnmpSwitches } from './snmp.ts';
+import { detectNmapCapability, runNmapWorkerScan, type NmapHostResult } from './nmap.ts';
 
 /** Easy-to-adjust concurrency limits (64 concurrent sweep workers, no added delay) */
 export const SWEEP_WORKER_CONCURRENCY = 64;
@@ -332,6 +338,68 @@ export class NetworkEngine {
     return snap;
   }
 
+  public async getCapabilities(): Promise<EngineCapabilities> {
+    const nmap = await detectNmapCapability();
+    const storageEngine = this.store.getStorageEngine();
+    return {
+      storageEngine,
+      sqliteWal: storageEngine === 'sqlite',
+      bannerGrabbing: true,
+      snmpLldpCdp: true,
+      nmapAvailable: nmap.available,
+      nmapVersion: nmap.version,
+    };
+  }
+
+  public getSnmpSnapshot(): SnmpPollSnapshot {
+    return this.store.getSnmpSnapshot();
+  }
+
+  public addSnmpTarget(input: {
+    id?: string;
+    name: string;
+    ip: string;
+    community: string;
+    port?: number;
+    enabled?: boolean;
+  }): SnmpTargetRecord {
+    return this.store.addOrUpdateSnmpTarget(input);
+  }
+
+  public removeSnmpTarget(id: string): boolean {
+    return this.store.removeSnmpTarget(id);
+  }
+
+  public async pollSnmpTargets(): Promise<{
+    snapshot: SnmpPollSnapshot;
+    reachableSwitches: number;
+    enrichedDevices: number;
+  }> {
+    const targets = this.store.getSnmpTargets();
+    const devices = this.store.getDevices();
+    const res = await pollSnmpSwitches(targets, devices);
+    const enrichedDevices = this.store.saveSnmpPollResults(
+      res.updatedTargets,
+      res.portMappings,
+      res.linkNeighbors,
+      res.polledAt
+    );
+
+    this.store.addEvent({
+      id: `evt-snmp-${Date.now()}`,
+      timestamp: res.polledAt,
+      type: 'snmp_poll',
+      title: 'SNMP / LLDP / CDP switch poll completed',
+      details: `${res.reachableCount}/${targets.filter(t => t.enabled).length} switches responded · ${res.portMappings.length} MAC port bindings · ${res.linkNeighbors.length} LLDP/CDP links · ${enrichedDevices} inventory devices enriched`,
+    });
+
+    return {
+      snapshot: this.store.getSnmpSnapshot(),
+      reachableSwitches: res.reachableCount,
+      enrichedDevices,
+    };
+  }
+
   public startScan(type: 'quick' | 'full' = 'quick', target = 'active'): { scanId: string; alreadyRunning: boolean } {
     if (this.activeScanId) {
       const existing = this.scans.get(this.activeScanId);
@@ -467,6 +535,7 @@ export class NetworkEngine {
         : Promise.resolve(new Map<string, DiscoveryEvidence[]>());
 
     const aliveHosts = new Map<string, number | undefined>(); // ip -> measured latencyMs (undefined if unmeasured)
+    const nmapMap = new Map<string, NmapHostResult>();
     let scanned = 0;
     let lastEmitAt = 0;
 
@@ -477,32 +546,60 @@ export class NetworkEngine {
       aliveHosts.set(netInfo.localIp, selfPing.success ? selfPing.latencyMs : undefined);
     }
 
-    // True 64-worker pool: each worker immediately grabs the next IP when done (no batch stalling)
-    await runWithConcurrency(
-      targets,
-      SWEEP_WORKER_CONCURRENCY,
-      async ip => {
-        if (job.cancelled) return;
-        if (ip !== netInfo.localIp) {
-          const res = await pingHostLive(ip, probeTimeoutMs, job.abortController.signal);
-          if (res.success) {
-            aliveHosts.set(ip, res.latencyMs);
+    // Optional host Nmap XML worker (only when enabled in settings & binary installed on host)
+    const settings = this.store.getSettings();
+    let usedNmap = false;
+    if (settings.useNmapWorker && scopeCidrs.length > 0 && !job.cancelled) {
+      const cap = await detectNmapCapability();
+      if (cap.available) {
+        const nmapHosts = await runNmapWorkerScan(scopeCidrs, job.snapshot.type, job.abortController.signal);
+        if (nmapHosts && !job.cancelled) {
+          usedNmap = true;
+          for (const nh of nmapHosts) {
+            if (!targetSet.has(nh.ip)) continue;
+            nmapMap.set(nh.ip, nh);
+            if (nh.ip !== netInfo.localIp) {
+              aliveHosts.set(nh.ip, nh.latencyMs);
+            }
           }
-        }
-        scanned += 1;
-        const nowTs = Date.now();
-        if (scanned === total || nowTs - lastEmitAt >= 60) {
-          lastEmitAt = nowTs;
-          const progress = Math.min(92, Math.round((scanned / total) * 92));
+          scanned = total;
           job.update({
             scanned,
             found: aliveHosts.size,
-            progress,
+            progress: 92,
           });
         }
-      },
-      () => job.cancelled
-    );
+      }
+    }
+
+    // Built-in 64-worker pool fallback / default: each worker immediately grabs the next IP (no batch stalling)
+    if (!usedNmap) {
+      await runWithConcurrency(
+        targets,
+        SWEEP_WORKER_CONCURRENCY,
+        async ip => {
+          if (job.cancelled) return;
+          if (ip !== netInfo.localIp) {
+            const res = await pingHostLive(ip, probeTimeoutMs, job.abortController.signal);
+            if (res.success) {
+              aliveHosts.set(ip, res.latencyMs);
+            }
+          }
+          scanned += 1;
+          const nowTs = Date.now();
+          if (scanned === total || nowTs - lastEmitAt >= 60) {
+            lastEmitAt = nowTs;
+            const progress = Math.min(92, Math.round((scanned / total) * 92));
+            job.update({
+              scanned,
+              found: aliveHosts.size,
+              progress,
+            });
+          }
+        },
+        () => job.cancelled
+      );
+    }
 
     // Read real OS ARP/neighbor cache + multicast responses
     const [arpTable, mdnsMap, ssdpMap] = await Promise.all([
@@ -647,6 +744,7 @@ export class NetworkEngine {
       async ip => {
         if (job.cancelled) return;
         const meta = targetMetaMap.get(ip);
+        const nmapInfo = nmapMap.get(ip);
         const isDirectlyAttached = meta?.isDirectlyAttached ?? false;
         const isRouted = !isDirectlyAttached;
         const latencyMs = aliveHosts.get(ip);
@@ -654,10 +752,16 @@ export class NetworkEngine {
         const mac = isSelf
           ? netInfo.primaryInterface?.mac || '00:00:00:00:00:00'
           : isDirectlyAttached
-          ? arpTable.get(ip) || '—'
+          ? arpTable.get(ip) || nmapInfo?.mac || '—'
           : '—';
         const hasRealMac = !isRouted && mac !== '—' && mac !== '00:00:00:00:00:00';
-        const vendor = hasRealMac ? lookupVendor(mac) : isSelf ? 'This Device' : 'Unknown Vendor';
+        const vendor = hasRealMac
+          ? lookupVendor(mac) !== 'Unknown Vendor'
+            ? lookupVendor(mac)
+            : nmapInfo?.vendor || 'Unknown Vendor'
+          : isSelf
+          ? 'This Device'
+          : 'Unknown Vendor';
         const randomized = hasRealMac ? isRandomizedMac(mac) : false;
 
         // Only attribute mDNS/SSDP responses to hosts on directly attached subnets (never routed)
@@ -665,21 +769,49 @@ export class NetworkEngine {
           ? [...(mdnsMap.get(ip) || []), ...(ssdpMap.get(ip) || [])]
           : [];
 
-        const [rdns, nbnsEv, openServices] = await Promise.all([
+        if (nmapInfo) {
+          evidence.push({
+            source: 'Nmap',
+            ip,
+            mac: nmapInfo.mac,
+            key: 'host_probe',
+            value: nmapInfo.osHint || `${nmapInfo.services.length} services`,
+            observedAt: now,
+          });
+        }
+
+        const [rdns, nbnsEv, rawServices] = await Promise.all([
           isSelf ? Promise.resolve(os.hostname()) : reverseDnsLookup(ip),
           job.snapshot.type === 'full' && !isSelf && isDirectlyAttached
             ? queryNbns(ip, mac !== '—' ? mac : undefined, 350)
             : Promise.resolve([]),
-          job.snapshot.type === 'full'
+          nmapInfo && nmapInfo.services.length > 0
+            ? Promise.resolve(nmapInfo.services)
+            : job.snapshot.type === 'full'
             ? scanTcpPortsLive(ip, PORT_SCAN_CONCURRENCY, job.abortController.signal)
             : Promise.resolve([]),
         ]);
 
         evidence.push(...nbnsEv);
 
+        // Agentless TLS / HTTP / SSH / FTP / RTSP banner grabbing on discovered open ports
+        let openServices = rawServices;
+        let osHint = nmapInfo?.osHint;
+        let modelHint: string | undefined;
+        let bannerTypeHint: DeviceType | undefined;
+
+        if (job.snapshot.type === 'full' && rawServices.length > 0 && !job.cancelled) {
+          const bannerRes = await grabServiceBanners(ip, rawServices, job.abortController.signal);
+          openServices = bannerRes.services;
+          evidence.push(...bannerRes.evidence);
+          if (!osHint && bannerRes.osHint) osHint = bannerRes.osHint;
+          if (bannerRes.modelHint) modelHint = bannerRes.modelHint;
+          if (bannerRes.deviceTypeHint) bannerTypeHint = bannerRes.deviceTypeHint;
+        }
+
         const mdnsHost = evidence.find(e => e.source === 'mDNS' && e.key === 'hostname')?.value;
         const nbnsHost = evidence.find(e => e.source === 'NBNS' && e.key === 'hostname')?.value;
-        const hostname = mdnsHost || nbnsHost || rdns || '';
+        const hostname = mdnsHost || nbnsHost || nmapInfo?.hostname || rdns || '';
 
         const displayName = isSelf
           ? `${os.hostname()} (This Device)`
@@ -691,7 +823,7 @@ export class NetworkEngine {
           ? `${vendor.split(/[ ,]/)[0]} (${ip.split('.').pop()})`
           : ip;
 
-        const inferredType = inferDeviceType(
+        let inferredType = inferDeviceType(
           ip,
           isDirectlyAttached ? netInfo.gateway : '',
           netInfo.localIp,
@@ -700,6 +832,9 @@ export class NetworkEngine {
           evidence,
           openServices
         );
+        if (inferredType === 'Unknown' && bannerTypeHint) {
+          inferredType = bannerTypeHint;
+        }
 
         const matchingSubnet =
           meta?.subnet ||
@@ -736,10 +871,11 @@ export class NetworkEngine {
           firstSeen: now,
           lastSeen: now,
           latencyMs,
-          os: isSelf ? `${os.type()} ${os.release()}` : undefined,
+          os: isSelf ? `${os.type()} ${os.release()}` : osHint,
           subnetId: matchingSubnet?.id,
           subnetCidr: matchingSubnet?.cidr || scopeCidrs[0] || netInfo.subnet,
           vlanId: matchingSubnet?.vlanId,
+          asset: modelHint ? { model: modelHint } : undefined,
           services: openServices,
           evidence,
           history: [
@@ -831,9 +967,16 @@ export class NetworkEngine {
     const dev = this.store.getDevice(id);
     if (!dev) throw new Error(`Device ${id} not found`);
     if (dev.status === 'offline') return [];
-    const services = await scanTcpPortsLive(dev.ip, PORT_SCAN_CONCURRENCY);
-    this.store.updateDeviceServices(id, services);
-    return services;
+    const rawServices = await scanTcpPortsLive(dev.ip, PORT_SCAN_CONCURRENCY);
+    const bannerRes = await grabServiceBanners(dev.ip, rawServices);
+    this.store.updateDeviceServices(
+      id,
+      bannerRes.services,
+      bannerRes.evidence,
+      bannerRes.osHint,
+      bannerRes.modelHint
+    );
+    return bannerRes.services;
   }
 
   public getHistory(id: string): DeviceEvent[] {

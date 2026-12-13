@@ -89,16 +89,16 @@ export const Subnets: React.FC = () => {
   })();
 
   return (
-    <div className="p-6 space-y-6 max-w-6xl mx-auto">
+    <div className="space-y-3.5 max-w-[1440px] mx-auto" style={{ padding: 'var(--nw-shell-pad)' }}>
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-neutral-200 dark:border-neutral-800">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-lg font-bold font-[family-name:var(--font-display)] text-neutral-900 dark:text-neutral-100">
               Subnets &amp; VLAN IPAM
             </h2>
-            <span className="font-mono text-xs px-2 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700">
-              {subnets.length} subnets
+            <span className="font-mono text-xs text-neutral-500 dark:text-neutral-400 tabular-nums">
+              · {subnets.length} subnets
             </span>
           </div>
           <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
@@ -106,19 +106,19 @@ export const Subnets: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             onClick={() => setShowAddForm(v => !v)}
-            className="px-3.5 py-2 bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 text-xs font-semibold rounded border border-neutral-300 dark:border-neutral-700 transition-colors flex items-center gap-1.5"
+            className="px-3.5 py-2 nw-surface hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-800 dark:text-neutral-200 text-xs font-semibold rounded-[var(--nw-radius)] border border-neutral-300 dark:border-neutral-700 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
-            {showAddForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5 text-emerald-500" />}
+            {showAddForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5 nw-accent-text" />}
             <span>{showAddForm ? 'Cancel' : 'Add Subnet / VLAN'}</span>
           </button>
 
           <button
             onClick={() => handleScanTarget('all', 'quick')}
             disabled={isScanning || enabledCount === 0}
-            className="px-4 py-2 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-950 text-xs font-semibold rounded hover:bg-neutral-800 dark:hover:bg-white transition-colors flex items-center gap-2 shadow-xs disabled:opacity-50"
+            className="px-4 py-2 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-950 text-xs font-semibold rounded-[var(--nw-radius)] hover:bg-neutral-800 dark:hover:bg-white transition-colors flex items-center gap-2 shadow-xs disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             {isScanning ? (
               <>
@@ -127,7 +127,7 @@ export const Subnets: React.FC = () => {
               </>
             ) : (
               <>
-                <Radar className="w-3.5 h-3.5 text-emerald-500" />
+                <Radar className="w-3.5 h-3.5 nw-accent-text" />
                 <span>Scan All Enabled ({enabledCount})</span>
               </>
             )}
@@ -135,42 +135,43 @@ export const Subnets: React.FC = () => {
         </div>
       </div>
 
-      {/* Add Custom Subnet Form */}
+      {/* Add Custom Subnet Form (Compact Horizontal Row Layout) */}
       {showAddForm && (
         <form
           onSubmit={handleAddSubnet}
-          className="bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg p-5 space-y-4 shadow-xs"
+          className="nw-surface border p-4 space-y-3 shadow-xs"
         >
-          <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-2">
+          <div className="flex items-center justify-between border-b border-neutral-200/70 dark:border-neutral-800 pb-2">
             <div className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
               Register Routed Subnet or VLAN
             </div>
-            <span className="text-[11px] text-neutral-400">Supports IPv4 /20 through /32</span>
+            <span className="text-[11px] text-neutral-400 font-mono">IPv4 /20 – /32</span>
           </div>
 
           {formError && (
-            <div className="p-2.5 rounded bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
+            <div className="p-2 rounded bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>{formError}</span>
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          {/* Single-row primary entries: Name, IPv4 CIDR, VLAN ID, Gateway IP */}
+          <div className="grid grid-cols-1 sm:grid-cols-[1.35fr_1.15fr_0.6fr_1fr] gap-2.5 text-xs">
             <div>
-              <label className="text-[11px] font-medium text-neutral-500 block mb-1">
+              <label className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 block mb-1">
                 Subnet Name *
               </label>
               <input
                 type="text"
                 value={name}
                 onChange={e => setName(e.target.value)}
-                placeholder="e.g. Corp Servers VLAN"
-                className="w-full p-2 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
+                placeholder="Corp Servers VLAN"
+                className="w-full px-2.5 py-1.5 rounded-[var(--nw-radius)] bg-neutral-50 dark:bg-neutral-800/80 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-medium text-neutral-500 block mb-1">
+              <label className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 block mb-1">
                 IPv4 CIDR *
               </label>
               <input
@@ -178,218 +179,228 @@ export const Subnets: React.FC = () => {
                 required
                 value={cidr}
                 onChange={e => setCidr(e.target.value)}
-                placeholder="e.g. 10.20.30.0/24"
-                className="w-full p-2 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-mono"
+                placeholder="10.20.30.0/24"
+                className="w-full px-2.5 py-1.5 rounded-[var(--nw-radius)] bg-neutral-50 dark:bg-neutral-800/80 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-mono"
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-medium text-neutral-500 block mb-1">
+              <label className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 block mb-1">
                 VLAN ID (Optional)
               </label>
               <input
                 type="text"
                 value={vlanId}
                 onChange={e => setVlanId(e.target.value)}
-                placeholder="e.g. 20"
-                className="w-full p-2 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-mono"
+                placeholder="20"
+                className="w-full px-2.5 py-1.5 rounded-[var(--nw-radius)] bg-neutral-50 dark:bg-neutral-800/80 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-mono"
               />
             </div>
 
             <div>
-              <label className="text-[11px] font-medium text-neutral-500 block mb-1">
+              <label className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 block mb-1">
                 Gateway IP (Optional)
               </label>
               <input
                 type="text"
                 value={gateway}
                 onChange={e => setGateway(e.target.value)}
-                placeholder="e.g. 10.20.30.1"
-                className="w-full p-2 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-mono"
+                placeholder="10.20.30.1"
+                className="w-full px-2.5 py-1.5 rounded-[var(--nw-radius)] bg-neutral-50 dark:bg-neutral-800/80 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-mono"
               />
             </div>
           </div>
 
-          <div className="text-xs">
-            <label className="text-[11px] font-medium text-neutral-500 block mb-1">
-              Description / Notes
-            </label>
-            <input
-              type="text"
-              value={description}
-              onChange={e => setDescription(e.target.value)}
-              placeholder="Routing zone, DHCP scope, or site notes"
-              className="w-full p-2 rounded bg-neutral-50 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
-            />
-          </div>
+          {/* Compact horizontal row for Notes + Save/Cancel */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2.5 text-xs">
+            <div className="flex-1">
+              <label className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 block mb-1">
+                Description / Notes
+              </label>
+              <input
+                type="text"
+                value={description}
+                onChange={e => setDescription(e.target.value)}
+                placeholder="Routing zone, DHCP scope, or site notes"
+                className="w-full px-2.5 py-1.5 rounded-[var(--nw-radius)] bg-neutral-50 dark:bg-neutral-800/80 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
+              />
+            </div>
 
-          <div className="flex items-center gap-2 pt-1">
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded transition-colors disabled:opacity-50"
-            >
-              {isSubmitting ? 'Adding...' : 'Save Subnet'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowAddForm(false)}
-              className="px-3 py-1.5 text-xs text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200"
-            >
-              Cancel
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-[var(--nw-radius)] transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {isSubmitting ? 'Adding...' : 'Save Subnet'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAddForm(false)}
+                className="px-3 py-1.5 text-xs text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 whitespace-nowrap shrink-0"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         </form>
       )}
 
-      {/* Subnets Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {/* Subnets Horizontal Lines List */}
+      <div className="nw-surface border overflow-hidden shadow-xs">
         {subnets.length === 0 ? (
-          <div className="md:col-span-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-lg p-10 text-center text-xs text-neutral-400">
+          <div className="p-10 text-center text-xs text-neutral-400">
             No active subnets detected yet. Add a custom subnet or connect to a network interface.
           </div>
         ) : (
-          subnets.map(sub => {
-            const isSelected = activeGridSubnet?.id === sub.id;
-            return (
-              <div
-                key={sub.id}
-                onClick={() => setSelectedGridSubnetId(sub.id)}
-                className={`bg-white dark:bg-neutral-900 rounded-lg p-4 border transition-colors cursor-pointer space-y-3 shadow-xs ${
-                  isSelected
-                    ? 'border-emerald-500 dark:border-emerald-500 ring-1 ring-emerald-500/30'
-                    : 'border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Network className="w-4 h-4 text-emerald-500 shrink-0" />
-                      <h3 className="text-sm font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                        {sub.name}
-                      </h3>
-                      <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700">
-                        {sub.cidr}
-                      </span>
-                      {sub.vlanId && (
-                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
-                          VLAN {sub.vlanId}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1 truncate">
-                      {sub.description || (sub.interfaceName ? `Interface ${sub.interfaceName}` : 'Configured routed subnet')}
-                    </p>
-                  </div>
+          <>
+            {/* Column Headers (Desktop) */}
+            <div className="hidden lg:grid lg:grid-cols-[minmax(240px,2.2fr)_minmax(110px,0.9fr)_minmax(145px,1fr)_minmax(140px,1fr)_auto] gap-4 px-4 py-2.5 border-b border-neutral-200/80 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-900/40 text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
+              <span>Subnet &amp; VLAN</span>
+              <span>Gateway</span>
+              <span>Online / Tracked / Cap</span>
+              <span>Utilization</span>
+              <span className="text-right">Actions</span>
+            </div>
 
-                  <span
-                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded uppercase shrink-0 ${
-                      sub.source === 'auto'
-                        ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800'
-                        : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-700'
+            <div className="divide-y divide-neutral-200/70 dark:divide-neutral-800">
+              {subnets.map(sub => {
+                const isSelected = activeGridSubnet?.id === sub.id;
+                const utilPct = sub.utilizationPercent ?? 0;
+
+                return (
+                  <div
+                    key={sub.id}
+                    onClick={() => setSelectedGridSubnetId(sub.id)}
+                    className={`px-4 py-2.5 cursor-pointer transition-colors flex flex-col lg:grid lg:grid-cols-[minmax(240px,2.2fr)_minmax(110px,0.9fr)_minmax(145px,1fr)_minmax(140px,1fr)_auto] lg:items-center gap-2.5 lg:gap-4 ${
+                      isSelected
+                        ? 'bg-emerald-500/[0.06] dark:bg-emerald-500/[0.08]'
+                        : 'hover:bg-neutral-50 dark:hover:bg-neutral-800/40'
                     }`}
                   >
-                    {sub.source}
-                  </span>
-                </div>
+                    {/* Col 1: Name, CIDR, VLAN & description */}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Network
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            isSelected ? 'nw-accent-text' : 'text-neutral-400'
+                          }`}
+                        />
+                        <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100 truncate">
+                          {sub.name}
+                        </span>
+                        <span className="font-mono text-[11px] text-neutral-700 dark:text-neutral-300">
+                          {sub.cidr}
+                        </span>
+                        {sub.vlanId && (
+                          <span className="font-mono text-[11px] text-sky-600 dark:text-sky-400">
+                            · VLAN {sub.vlanId}
+                          </span>
+                        )}
+                        <span className="font-mono text-[10px] text-neutral-400 uppercase">
+                          · {sub.source}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate pl-5.5 mt-0.5">
+                        {sub.description ||
+                          (sub.interfaceName ? `Interface ${sub.interfaceName}` : 'Configured routed subnet')}
+                      </p>
+                    </div>
 
-                {/* IPAM stats */}
-                <div className="grid grid-cols-4 gap-2 pt-1 text-xs">
-                  <div>
-                    <div className="text-[10px] uppercase text-neutral-400">Online</div>
-                    <div className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                      {sub.onlineCount ?? 0}
+                    {/* Col 2: Gateway */}
+                    <div className="flex items-center justify-between lg:block text-xs">
+                      <span className="text-[11px] text-neutral-400 lg:hidden">Gateway</span>
+                      <span className="font-mono text-neutral-700 dark:text-neutral-300 tabular-nums truncate">
+                        {sub.gateway || '—'}
+                      </span>
                     </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] uppercase text-neutral-400">Tracked</div>
-                    <div className="font-mono font-semibold text-neutral-900 dark:text-neutral-100 tabular-nums">
-                      {sub.deviceCount ?? 0}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] uppercase text-neutral-400">Capacity</div>
-                    <div className="font-mono font-semibold text-neutral-700 dark:text-neutral-300 tabular-nums">
-                      {sub.totalHosts}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] uppercase text-neutral-400">Gateway</div>
-                    <div className="font-mono text-neutral-700 dark:text-neutral-300 truncate">
-                      {sub.gateway || '—'}
-                    </div>
-                  </div>
-                </div>
 
-                {/* Utilization Bar */}
-                <div>
-                  <div className="flex justify-between text-[10px] text-neutral-400 mb-1">
-                    <span>IPAM Utilization</span>
-                    <span className="font-mono">{sub.utilizationPercent ?? 0}%</span>
-                  </div>
-                  <div className="w-full h-1.5 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden">
+                    {/* Col 3: Online / Tracked / Capacity */}
+                    <div className="flex items-center justify-between lg:block text-xs">
+                      <span className="text-[11px] text-neutral-400 lg:hidden">Hosts</span>
+                      <div className="font-mono tabular-nums flex items-center gap-1">
+                        <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                          {sub.onlineCount ?? 0}
+                        </span>
+                        <span className="text-neutral-400">/</span>
+                        <span className="font-semibold text-neutral-900 dark:text-neutral-100">
+                          {sub.deviceCount ?? 0}
+                        </span>
+                        <span className="text-neutral-400">/</span>
+                        <span className="text-neutral-500 dark:text-neutral-400">
+                          {sub.totalHosts}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Col 4: IPAM Utilization Bar + % */}
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex-1 h-1.5 bg-neutral-200/80 dark:bg-neutral-800 rounded-full overflow-hidden">
+                        <div
+                          className="h-full nw-accent-bg transition-all"
+                          style={{ width: `${Math.max(sub.deviceCount ? 2 : 0, utilPct)}%` }}
+                        />
+                      </div>
+                      <span className="font-mono text-[11px] text-neutral-500 dark:text-neutral-400 tabular-nums w-9 text-right shrink-0">
+                        {utilPct}%
+                      </span>
+                    </div>
+
+                    {/* Col 5: Actions */}
                     <div
-                      className="h-full bg-emerald-500 transition-all"
-                      style={{ width: `${Math.max(sub.deviceCount ? 2 : 0, sub.utilizationPercent ?? 0)}%` }}
-                    />
-                  </div>
-                </div>
-
-                {/* Actions */}
-                <div
-                  className="flex items-center justify-between pt-2 border-t border-neutral-100 dark:border-neutral-800 gap-2"
-                  onClick={e => e.stopPropagation()}
-                >
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => handleScanTarget(sub.id, 'quick')}
-                      disabled={isScanning}
-                      className="px-2.5 py-1 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-950 text-[11px] font-semibold rounded hover:bg-neutral-800 dark:hover:bg-white transition-colors flex items-center gap-1 disabled:opacity-50"
+                      className="flex items-center justify-end gap-1.5 shrink-0"
+                      onClick={e => e.stopPropagation()}
                     >
-                      <Radar className="w-3 h-3 text-emerald-500" />
-                      <span>Quick Scan</span>
-                    </button>
-                    <button
-                      onClick={() => handleScanTarget(sub.id, 'full')}
-                      disabled={isScanning}
-                      className="px-2.5 py-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 text-[11px] font-medium rounded hover:bg-neutral-200 dark:hover:bg-neutral-700 border border-neutral-200 dark:border-neutral-700 transition-colors disabled:opacity-50"
-                    >
-                      Full Scan
-                    </button>
-                  </div>
-
-                  {sub.source === 'custom' && (
-                    <div className="flex items-center gap-1.5">
                       <button
-                        onClick={() => updateSubnet(sub.id, { scanEnabled: !sub.scanEnabled })}
-                        className={`p-1.5 rounded border text-xs transition-colors ${
-                          sub.scanEnabled
-                            ? 'border-emerald-300 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40'
-                            : 'border-neutral-200 dark:border-neutral-700 text-neutral-400'
-                        }`}
-                        title={sub.scanEnabled ? 'Included in Scan All' : 'Excluded from Scan All'}
+                        onClick={() => handleScanTarget(sub.id, 'quick')}
+                        disabled={isScanning}
+                        className="px-2.5 py-1 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-950 text-[11px] font-semibold rounded-[var(--nw-radius)] hover:opacity-90 transition-opacity flex items-center gap-1 disabled:opacity-50 whitespace-nowrap shrink-0"
                       >
-                        <Power className="w-3.5 h-3.5" />
+                        <Radar className="w-3 h-3 text-emerald-500" />
+                        <span>Quick</span>
                       </button>
                       <button
-                        onClick={() => deleteSubnet(sub.id)}
-                        className="p-1.5 rounded border border-neutral-200 dark:border-neutral-700 text-neutral-400 hover:text-red-500 hover:border-red-300 transition-colors"
-                        title="Remove custom subnet"
+                        onClick={() => handleScanTarget(sub.id, 'full')}
+                        disabled={isScanning}
+                        className="px-2.5 py-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 text-[11px] font-medium rounded-[var(--nw-radius)] hover:bg-neutral-200 dark:hover:bg-neutral-700 border border-neutral-200 dark:border-neutral-700 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        Full
                       </button>
+
+                      {sub.source === 'custom' && (
+                        <>
+                          <button
+                            onClick={() => updateSubnet(sub.id, { scanEnabled: !sub.scanEnabled })}
+                            className={`p-1.5 rounded-[var(--nw-radius)] border text-xs transition-colors shrink-0 ${
+                              sub.scanEnabled
+                                ? 'border-emerald-300 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40'
+                                : 'border-neutral-200 dark:border-neutral-700 text-neutral-400'
+                            }`}
+                            title={sub.scanEnabled ? 'Included in Scan All' : 'Excluded from Scan All'}
+                          >
+                            <Power className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => deleteSubnet(sub.id)}
+                            className="p-1.5 rounded-[var(--nw-radius)] border border-neutral-200 dark:border-neutral-700 text-neutral-400 hover:text-red-500 hover:border-red-300 transition-colors shrink-0"
+                            title="Remove custom subnet"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                     </div>
-                  )}
-                </div>
-              </div>
-            );
-          })
+                  </div>
+                );
+              })}
+            </div>
+          </>
         )}
       </div>
 
       {/* Selected Subnet IPv4 Allocation Heat Map */}
       {activeGridSubnet && gridPrefix && (
-        <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-lg p-5 space-y-4 shadow-xs">
+        <div className="nw-surface border p-4 space-y-3 shadow-xs">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-100 dark:border-neutral-800 pb-2">
             <div>
               <h3 className="text-sm font-bold text-neutral-900 dark:text-neutral-100 flex items-center gap-2">

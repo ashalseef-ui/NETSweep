@@ -61,9 +61,9 @@ export const Assets: React.FC = () => {
   const jsonUrl = service.getAssetsExportUrl?.('json') || '/v1/assets/export?format=json';
 
   return (
-    <div className="p-6 space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-3.5 max-w-[1440px] mx-auto" style={{ padding: 'var(--nw-shell-pad)' }}>
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-neutral-200 dark:border-neutral-800">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2.5 border-b border-neutral-200 dark:border-neutral-800">
         <div>
           <div className="flex items-center gap-2">
             <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">
@@ -259,11 +259,11 @@ export const Assets: React.FC = () => {
                       onClick={() => selectDevice(dev.id)}
                       className="hover:bg-neutral-50 dark:hover:bg-neutral-800/50 cursor-pointer transition-colors"
                     >
-                      <td className="py-2.5 px-3 font-mono font-semibold text-neutral-900 dark:text-neutral-100 whitespace-nowrap">
+                      <td className="py-2 px-3 font-mono font-semibold text-neutral-900 dark:text-neutral-100 whitespace-nowrap">
                         {a.assetTag || <span className="text-neutral-400 font-normal">Untagged</span>}
                       </td>
 
-                      <td className="py-2.5 px-3">
+                      <td className="py-2 px-3">
                         <div className="flex items-center gap-1.5 font-semibold text-neutral-900 dark:text-neutral-100">
                           <DeviceTypeIcon type={dev.type} className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
                           <span className="truncate max-w-44">{dev.customAlias || dev.name}</span>
@@ -273,14 +273,14 @@ export const Assets: React.FC = () => {
                         </div>
                       </td>
 
-                      <td className="py-2.5 px-3 font-mono whitespace-nowrap">
+                      <td className="py-2 px-3 font-mono whitespace-nowrap">
                         <div className="text-neutral-800 dark:text-neutral-200">{dev.ip}</div>
                         <div className="text-[10px] text-neutral-400 uppercase">
                           {a.ipAssignment || 'dhcp'}
                         </div>
                       </td>
 
-                      <td className="py-2.5 px-3 font-mono text-[11px] text-neutral-600 dark:text-neutral-400 hidden md:table-cell whitespace-nowrap">
+                      <td className="py-2 px-3 font-mono text-[11px] text-neutral-600 dark:text-neutral-400 hidden md:table-cell whitespace-nowrap">
                         <div>{dev.subnetCidr || '—'}</div>
                         {(dev.vlanId || a.vlanId) && (
                           <span className="text-[10px] text-sky-600 dark:text-sky-400">
@@ -289,7 +289,7 @@ export const Assets: React.FC = () => {
                         )}
                       </td>
 
-                      <td className="py-2.5 px-3">
+                      <td className="py-2 px-3">
                         <div className="text-neutral-800 dark:text-neutral-200 truncate max-w-36">
                           {a.owner || '—'}
                         </div>
@@ -298,7 +298,7 @@ export const Assets: React.FC = () => {
                         </div>
                       </td>
 
-                      <td className="py-2.5 px-3 hidden lg:table-cell">
+                      <td className="py-2 px-3 hidden lg:table-cell">
                         <div className="text-neutral-700 dark:text-neutral-300 truncate max-w-40">
                           {[a.location, a.rack].filter(Boolean).join(' / ') || '—'}
                         </div>
@@ -307,7 +307,7 @@ export const Assets: React.FC = () => {
                         )}
                       </td>
 
-                      <td className="py-2.5 px-3 whitespace-nowrap">
+                      <td className="py-2 px-3 whitespace-nowrap">
                         <span
                           className={`text-[10px] font-mono px-1.5 py-0.5 rounded uppercase border ${
                             crit === 'critical'
@@ -321,7 +321,7 @@ export const Assets: React.FC = () => {
                         </span>
                       </td>
 
-                      <td className="py-2.5 px-3 whitespace-nowrap">
+                      <td className="py-2 px-3 whitespace-nowrap">
                         <span className="inline-flex items-center gap-1 text-[11px] capitalize">
                           {audit === 'verified' ? (
                             <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
@@ -334,7 +334,7 @@ export const Assets: React.FC = () => {
                         </span>
                       </td>
 
-                      <td className="py-2.5 px-3 text-right" onClick={e => e.stopPropagation()}>
+                      <td className="py-2 px-3 text-right" onClick={e => e.stopPropagation()}>
                         <button
                           onClick={() => setEditingDevice(dev)}
                           className="p-1.5 rounded bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-700 transition-colors"
