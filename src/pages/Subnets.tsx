@@ -1,6 +1,11 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useNetwork } from '../context/NetworkContext';
 import { SubnetRecord } from '../types/subnet';
+import {
+  downloadDemoSubnetCsv,
+  ParsedSubnetCsvRow,
+  parseSubnetsCsv,
+} from '../utils/subnetCsv';
 import {
   Network,
   Plus,
@@ -11,7 +16,10 @@ import {
   AlertCircle,
   Layers,
   X,
-  Power
+  Power,
+  Upload,
+  Download,
+  FileSpreadsheet
 } from 'lucide-react';
 
 export const Subnets: React.FC = () => {
@@ -37,6 +45,16 @@ export const Subnets: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [selectedGridSubnetId, setSelectedGridSubnetId] = useState<string | null>(null);
+
+  // CSV Bulk Import state
+  const [showCsvImport, setShowCsvImport] = useState(false);
+  const [csvFileName, setCsvFileName] = useState<string | null>(null);
+  const [csvRows, setCsvRows] = useState<ParsedSubnetCsvRow[]>([]);
+  const [csvError, setCsvError] = useState<string | null>(null);
+  const [csvResultMsg, setCsvResultMsg] = useState<string | null>(null);
+  const [isImportingCsv, setIsImportingCsv] = useState(false);
+  const [isDraggingCsv, setIsDraggingCsv] = useState(false);
+  const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeGridSubnet: SubnetRecord | undefined =
     subnets.find(s => s.id === selectedGridSubnetId) || subnets[0];
@@ -70,6 +88,102 @@ export const Subnets: React.FC = () => {
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const loadCsvFile = async (file: File) => {
+    setCsvError(null);
+    setCsvResultMsg(null);
+    try {
+      const text = await file.text();
+      const parsed = parseSubnetsCsv(text, subnets);
+      if (parsed.length === 0) {
+        setCsvError('No subnet rows found in CSV. Ensure a CIDR column (e.g. 10.20.10.0/24) is present.');
+        setCsvRows([]);
+        setCsvFileName(file.name);
+        return;
+      }
+      setCsvFileName(file.name);
+      setCsvRows(parsed);
+      setShowCsvImport(true);
+    } catch (err) {
+      setCsvError(err instanceof Error ? err.message : 'Unable to read CSV file.');
+    }
+  };
+
+  const handleCsvInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) {
+      await loadCsvFile(file);
+    }
+  };
+
+  const handleCsvDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDraggingCsv(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      await loadCsvFile(file);
+    }
+  };
+
+  const handleImportCsvRows = async () => {
+    const readyRows = csvRows.filter(r => !r.error && !r.duplicateReason);
+    if (readyRows.length === 0) return;
+
+    setIsImportingCsv(true);
+    setCsvError(null);
+    setCsvResultMsg(null);
+
+    let imported = 0;
+    let lastCreatedId: string | null = null;
+    const updatedRows = [...csvRows];
+
+    for (const row of readyRows) {
+      try {
+        const created = await createSubnet(row.input);
+        imported++;
+        lastCreatedId = created.id;
+        const idx = updatedRows.findIndex(r => r.rowNumber === row.rowNumber);
+        if (idx >= 0) {
+          updatedRows[idx] = {
+            ...updatedRows[idx],
+            duplicateReason: 'Imported',
+          };
+        }
+      } catch (err) {
+        const idx = updatedRows.findIndex(r => r.rowNumber === row.rowNumber);
+        if (idx >= 0) {
+          updatedRows[idx] = {
+            ...updatedRows[idx],
+            error: err instanceof Error ? err.message : 'Import failed',
+          };
+        }
+      }
+    }
+
+    setCsvRows(updatedRows);
+    if (lastCreatedId) setSelectedGridSubnetId(lastCreatedId);
+
+    const skippedCount = csvRows.length - imported;
+    if (imported > 0) {
+      setCsvResultMsg(
+        `Imported ${imported} subnet${imported === 1 ? '' : 's'}${
+          skippedCount > 0 ? ` (${skippedCount} skipped)` : ''
+        }.`
+      );
+    } else {
+      setCsvError('No subnets were imported. Review row errors below.');
+    }
+    setIsImportingCsv(false);
+  };
+
+  const resetCsvPanel = () => {
+    setCsvFileName(null);
+    setCsvRows([]);
+    setCsvError(null);
+    setCsvResultMsg(null);
+    setShowCsvImport(false);
   };
 
   const handleScanTarget = (target: string, type: 'quick' | 'full' = 'quick') => {
@@ -108,11 +222,37 @@ export const Subnets: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
-            onClick={() => setShowAddForm(v => !v)}
+            type="button"
+            onClick={() => {
+              setShowAddForm(v => !v);
+              setShowCsvImport(false);
+            }}
             className="px-3.5 py-2 nw-surface hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-800 dark:text-neutral-200 text-xs font-semibold rounded-[var(--nw-radius)] border border-neutral-300 dark:border-neutral-700 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             {showAddForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5 nw-accent-text" />}
             <span>{showAddForm ? 'Cancel' : 'Add Subnet / VLAN'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowCsvImport(v => !v);
+              setShowAddForm(false);
+            }}
+            className="px-3.5 py-2 nw-surface hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-800 dark:text-neutral-200 text-xs font-semibold rounded-[var(--nw-radius)] border border-neutral-300 dark:border-neutral-700 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            {showCsvImport ? <X className="w-3.5 h-3.5" /> : <Upload className="w-3.5 h-3.5 nw-accent-text" />}
+            <span>{showCsvImport ? 'Close CSV' : 'Import CSV'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={downloadDemoSubnetCsv}
+            className="px-3 py-2 nw-surface hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-600 dark:text-neutral-300 text-xs font-medium rounded-[var(--nw-radius)] border border-neutral-300 dark:border-neutral-700 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            title="Download sample subnets CSV template"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Demo CSV</span>
           </button>
 
           <button
@@ -135,17 +275,238 @@ export const Subnets: React.FC = () => {
         </div>
       </div>
 
+      {/* Hidden File Input for CSV Upload */}
+      <input
+        ref={csvInputRef}
+        type="file"
+        accept=".csv,text/csv"
+        onChange={handleCsvInputChange}
+        className="hidden"
+      />
+
+      {/* Bulk CSV Import Panel */}
+      {showCsvImport && (
+        <div className="nw-surface border p-4 space-y-3 shadow-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-200/70 dark:border-neutral-800 pb-2.5">
+            <div className="flex items-center gap-2">
+              <FileSpreadsheet className="w-4 h-4 nw-accent-text shrink-0" />
+              <div>
+                <div className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
+                  Import Subnets &amp; VLANs from CSV
+                </div>
+                <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                  Columns: <span className="font-mono">name, cidr, vlanId, gateway, description, scanEnabled</span> (IPv4 /20 – /32)
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={downloadDemoSubnetCsv}
+                className="px-2.5 py-1.5 text-xs font-medium rounded-[var(--nw-radius)] border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download Demo CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => csvInputRef.current?.click()}
+                className="px-3 py-1.5 text-xs font-semibold rounded-[var(--nw-radius)] nw-accent-bg text-white hover:opacity-90 transition-opacity inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>{csvFileName ? 'Choose Another CSV' : 'Upload CSV File'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={resetCsvPanel}
+                className="p-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                title="Close CSV import"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {csvError && (
+            <div className="p-2 rounded bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{csvError}</span>
+            </div>
+          )}
+
+          {csvResultMsg && (
+            <div className="p-2 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{csvResultMsg}</span>
+            </div>
+          )}
+
+          {csvRows.length === 0 ? (
+            <div
+              onDragOver={e => {
+                e.preventDefault();
+                setIsDraggingCsv(true);
+              }}
+              onDragLeave={() => setIsDraggingCsv(false)}
+              onDrop={handleCsvDrop}
+              onClick={() => csvInputRef.current?.click()}
+              className={`border border-dashed rounded-[var(--nw-radius)] p-5 text-center cursor-pointer transition-colors ${
+                isDraggingCsv
+                  ? 'border-emerald-500 bg-emerald-500/10'
+                  : 'border-neutral-300 dark:border-neutral-700 hover:border-neutral-400 dark:hover:border-neutral-600 bg-neutral-50/60 dark:bg-neutral-900/40'
+              }`}
+            >
+              <Upload className="w-5 h-5 mx-auto text-neutral-400 mb-1.5" />
+              <div className="text-xs font-medium text-neutral-700 dark:text-neutral-200">
+                Drop a <span className="font-mono">.csv</span> file here or click to browse
+              </div>
+              <div className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
+                Need a template? Click <strong>Download Demo CSV</strong> above to get a ready-to-edit 5-VLAN example.
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {(() => {
+                const readyCount = csvRows.filter(r => !r.error && !r.duplicateReason).length;
+                const skippedCount = csvRows.length - readyCount;
+
+                return (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-3 font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
+                        <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+                          {csvFileName}
+                        </span>
+                        <span>· {csvRows.length} rows</span>
+                        <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                          · {readyCount} ready
+                        </span>
+                        {skippedCount > 0 && (
+                          <span className="text-amber-600 dark:text-amber-400">
+                            · {skippedCount} skipped
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCsvFileName(null);
+                            setCsvRows([]);
+                            setCsvError(null);
+                            setCsvResultMsg(null);
+                          }}
+                          className="px-2.5 py-1 text-xs text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 whitespace-nowrap shrink-0"
+                        >
+                          Clear
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isImportingCsv || readyCount === 0}
+                          onClick={handleImportCsvRows}
+                          className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold rounded-[var(--nw-radius)] transition-colors whitespace-nowrap shrink-0"
+                        >
+                          {isImportingCsv
+                            ? 'Importing...'
+                            : `Import ${readyCount} Valid Subnet${readyCount === 1 ? '' : 's'}`}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="border border-neutral-200 dark:border-neutral-800 rounded-[var(--nw-radius)] overflow-x-auto max-h-56 overflow-y-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead className="bg-neutral-50 dark:bg-neutral-900/60 border-b border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-500 dark:text-neutral-400">
+                          <tr>
+                            <th className="px-3 py-1.5 font-medium">Row</th>
+                            <th className="px-3 py-1.5 font-medium">Name</th>
+                            <th className="px-3 py-1.5 font-medium">IPv4 CIDR</th>
+                            <th className="px-3 py-1.5 font-medium">VLAN</th>
+                            <th className="px-3 py-1.5 font-medium">Gateway</th>
+                            <th className="px-3 py-1.5 font-medium">Auto-Scan</th>
+                            <th className="px-3 py-1.5 font-medium">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-neutral-200/70 dark:divide-neutral-800">
+                          {csvRows.map(row => (
+                            <tr key={row.rowNumber} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/30">
+                              <td className="px-3 py-1.5 font-mono text-[11px] text-neutral-400">
+                                #{row.rowNumber}
+                              </td>
+                              <td className="px-3 py-1.5 font-medium text-neutral-900 dark:text-neutral-100 max-w-[180px] truncate">
+                                {row.input.name}
+                              </td>
+                              <td className="px-3 py-1.5 font-mono text-neutral-700 dark:text-neutral-300">
+                                {row.input.cidr || '—'}
+                              </td>
+                              <td className="px-3 py-1.5 font-mono text-neutral-500 dark:text-neutral-400">
+                                {row.input.vlanId || '—'}
+                              </td>
+                              <td className="px-3 py-1.5 font-mono text-neutral-500 dark:text-neutral-400">
+                                {row.input.gateway || '—'}
+                              </td>
+                              <td className="px-3 py-1.5 font-mono text-[11px] text-neutral-500">
+                                {row.input.scanEnabled ? 'Enabled' : 'Manual'}
+                              </td>
+                              <td className="px-3 py-1.5 text-[11px]">
+                                {row.error ? (
+                                  <span className="text-red-600 dark:text-red-400 font-medium">
+                                    {row.error}
+                                  </span>
+                                ) : row.duplicateReason ? (
+                                  <span
+                                    className={`font-medium ${
+                                      row.duplicateReason === 'Imported'
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-amber-600 dark:text-amber-400'
+                                    }`}
+                                  >
+                                    {row.duplicateReason}
+                                  </span>
+                                ) : (
+                                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                                    Ready
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Add Custom Subnet Form (Compact Horizontal Row Layout) */}
       {showAddForm && (
         <form
           onSubmit={handleAddSubnet}
           className="nw-surface border p-4 space-y-3 shadow-xs"
         >
-          <div className="flex items-center justify-between border-b border-neutral-200/70 dark:border-neutral-800 pb-2">
+          <div className="flex items-center justify-between gap-2 border-b border-neutral-200/70 dark:border-neutral-800 pb-2">
             <div className="text-xs font-bold text-neutral-900 dark:text-neutral-100">
               Register Routed Subnet or VLAN
             </div>
-            <span className="text-[11px] text-neutral-400 font-mono">IPv4 /20 – /32</span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddForm(false);
+                  setShowCsvImport(true);
+                }}
+                className="text-[11px] font-semibold nw-accent-text hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3 h-3" />
+                <span>Bulk Import CSV</span>
+              </button>
+              <span className="text-[11px] text-neutral-400 font-mono">IPv4 /20 – /32</span>
+            </div>
           </div>
 
           {formError && (
