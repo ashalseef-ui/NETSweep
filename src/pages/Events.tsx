@@ -1,13 +1,9 @@
 import React, { useState, useMemo, useDeferredValue } from 'react';
 import { useNetwork } from '../context/NetworkContext';
-import { EventType } from '../types/events';
 import {
   Clock,
   Search,
-  Filter,
-  ArrowRight,
-  HardDrive,
-  Trash2
+  ArrowRight
 } from 'lucide-react';
 
 export const Events: React.FC = () => {
@@ -124,7 +120,6 @@ export const Events: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
                 {filteredEvents.map(evt => {
-                  const hasLinkedDevice = evt.deviceId || devices.some(d => d.ip === evt.ip);
                   const linkedDeviceId = evt.deviceId || devices.find(d => d.ip === evt.ip)?.id;
 
                   return (

@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useDeferredValue } from 'react';
-import { Device, DeviceType } from '../../types/device';
+import { Device } from '../../types/device';
 import { DeviceStatusBadge } from './DeviceStatusBadge';
 import { DeviceTypeIcon } from './DeviceTypeIcon';
 import {

@@ -5,12 +5,9 @@ import {
   Wifi,
   Globe,
   Router,
-  Layers,
   CheckCircle2,
   XCircle,
-  Network as NetworkIcon,
-  Shield,
-  ArrowUpRight
+  Network as NetworkIcon
 } from 'lucide-react';
 
 export const Network: React.FC = () => {

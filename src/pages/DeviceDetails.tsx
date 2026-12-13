@@ -15,7 +15,6 @@ import {
   Shield,
   Layers,
   GitMerge,
-  UserCheck,
   Copy,
   AlertTriangle
 } from 'lucide-react';

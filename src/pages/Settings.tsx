@@ -4,8 +4,6 @@ import { useTheme } from '../context/ThemeContext';
 import { AppSettings, DatabaseStats } from '../types/settings';
 import {
   ShieldCheck,
-  HardDrive,
-  Bell,
   Cpu,
   Check,
   Trash2,
@@ -15,7 +13,6 @@ import {
   Github,
   ExternalLink,
   Code2,
-  Radio,
   Database,
   AlertCircle,
   RotateCw,

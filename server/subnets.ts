@@ -11,13 +11,6 @@ export interface ParsedCidr {
   totalHosts: number;
 }
 
-export function prefixToNetmask(prefix: number): string {
-  if (prefix <= 0) return '0.0.0.0';
-  if (prefix >= 32) return '255.255.255.255';
-  const mask = (~0 << (32 - prefix)) >>> 0;
-  return intToIp(mask);
-}
-
 export function parseCidr(raw: string): ParsedCidr {
   const trimmed = raw.trim();
   const [ipPart, prefixPart] = trimmed.split('/');
