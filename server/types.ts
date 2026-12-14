@@ -29,7 +29,8 @@ export type DiscoverySource =
   | 'SNMP'
   | 'LLDP'
   | 'CDP'
-  | 'Nmap';
+  | 'Nmap'
+  | 'SMB';
 
 export interface DeviceService {
   port: number;

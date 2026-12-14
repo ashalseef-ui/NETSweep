@@ -38,6 +38,8 @@ import { grabServiceBanners } from './banners.ts';
 import { pollSnmpSwitches, probeSnmpDeviceDetails } from './snmp.ts';
 import { detectNmapCapability, runNmapWorkerScan, type NmapHostResult } from './nmap.ts';
 import { inspectLocalHardware, synthesizeHardwareDetails } from './hardware.ts';
+import { probeCameraDeviceDetails } from './camera.ts';
+import { inspectSmbFingerprint } from './smb.ts';
 
 /** Easy-to-adjust concurrency limits (64 concurrent sweep workers, no added delay) */
 export const SWEEP_WORKER_CONCURRENCY = 64;
@@ -805,10 +807,12 @@ export class NetworkEngine {
         let bannerFirmware: string | undefined;
         let bannerTypeHint: DeviceType | undefined;
         let snmpDetails: Awaited<ReturnType<typeof probeSnmpDeviceDetails>> = null;
+        let cameraDetails: Awaited<ReturnType<typeof probeCameraDeviceDetails>> | null = null;
+        let smbDetails: Awaited<ReturnType<typeof inspectSmbFingerprint>> | null = null;
 
         if (job.snapshot.type === 'full' && !job.cancelled) {
           const ssdpLoc = evidence.find(e => e.source === 'SSDP' && e.key === 'location')?.value;
-          const [bannerRes, ssdpXmlEv, snmpRes] = await Promise.all([
+          const [bannerRes, ssdpXmlEv, snmpRes, cameraRes, smbRes] = await Promise.all([
             rawServices.length > 0
               ? grabServiceBanners(ip, rawServices, job.abortController.signal)
               : Promise.resolve(null),
@@ -816,6 +820,8 @@ export class NetworkEngine {
               ? fetchSsdpHardwareDetails(ip, ssdpLoc, 700, job.abortController.signal)
               : Promise.resolve([]),
             !isSelf ? probeSnmpDeviceDetails(ip, 'public', 400) : Promise.resolve(null),
+            !isSelf ? probeCameraDeviceDetails(ip, rawServices, 650, job.abortController.signal) : Promise.resolve(null),
+            !isSelf ? inspectSmbFingerprint(ip, 445, 650, job.abortController.signal) : Promise.resolve(null),
           ]);
 
           if (bannerRes) {
@@ -834,6 +840,14 @@ export class NetworkEngine {
           if (snmpRes) {
             snmpDetails = snmpRes;
             evidence.push(...snmpRes.evidence);
+          }
+          if (cameraRes) {
+            cameraDetails = cameraRes;
+            evidence.push(...cameraRes.evidence);
+          }
+          if (smbRes) {
+            smbDetails = smbRes;
+            evidence.push(...smbRes.evidence);
           }
         }
 
@@ -854,6 +868,7 @@ export class NetworkEngine {
           bannerOs: osHint,
           nmapOs: nmapInfo?.osHint,
           snmpDetails: snmpDetails || undefined,
+          cameraDetails: cameraDetails || undefined,
           localHardware: localHw,
         });
 

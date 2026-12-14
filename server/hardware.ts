@@ -133,6 +133,13 @@ export interface HardwareSynthesisInput {
     serialNumber?: string;
     firmware?: string;
   };
+  cameraDetails?: {
+    make?: string;
+    model?: string;
+    modelNumber?: string;
+    serialNumber?: string;
+    firmware?: string;
+  };
   localHardware?: {
     make?: string;
     hardware: HardwareDetails;
@@ -236,6 +243,7 @@ export function synthesizeHardwareDetails(input: HardwareSynthesisInput): {
 
   const make =
     input.localHardware?.make ||
+    input.cameraDetails?.make ||
     upnpMake ||
     input.snmpDetails?.make ||
     mdnsMake ||
@@ -245,6 +253,7 @@ export function synthesizeHardwareDetails(input: HardwareSynthesisInput): {
 
   const model =
     input.localHardware?.hardware.model ||
+    input.cameraDetails?.model ||
     upnpModel ||
     input.snmpDetails?.model ||
     mdnsModel ||
@@ -253,17 +262,20 @@ export function synthesizeHardwareDetails(input: HardwareSynthesisInput): {
 
   const modelNumber =
     input.localHardware?.hardware.modelNumber ||
+    input.cameraDetails?.modelNumber ||
     upnpModelNum ||
     input.snmpDetails?.modelNumber ||
     mdnsModelNum ||
     input.bannerModelNumber;
 
   const serialNumber =
+    input.cameraDetails?.serialNumber ||
     input.snmpDetails?.serialNumber ||
     upnpSerial ||
     mdnsSerial;
 
   const firmware =
+    input.cameraDetails?.firmware ||
     input.localHardware?.hardware.firmware ||
     input.snmpDetails?.firmware ||
     input.bannerFirmware;
@@ -278,6 +290,7 @@ export function synthesizeHardwareDetails(input: HardwareSynthesisInput): {
   const detectedVia = new Set<string>(input.localHardware?.hardware.detectedVia || []);
   if (!ouiIsGeneric) detectedVia.add('IEEE OUI');
   if (upnpMake || upnpModel || upnpSerial) detectedVia.add('UPnP XML');
+  if (input.cameraDetails?.make || input.cameraDetails?.model) detectedVia.add('ONVIF / RTSP');
   if (input.snmpDetails?.make || input.snmpDetails?.model || input.snmpDetails?.serialNumber) {
     detectedVia.add('SNMP MIB');
   }
