@@ -45,8 +45,9 @@ export const Assets: React.FC = () => {
         (a.owner || '').toLowerCase().includes(q) ||
         (a.department || '').toLowerCase().includes(q) ||
         (a.location || '').toLowerCase().includes(q) ||
-        (a.serialNumber || '').toLowerCase().includes(q) ||
-        (a.model || '').toLowerCase().includes(q)
+        (a.serialNumber || d.hardware?.serialNumber || '').toLowerCase().includes(q) ||
+        (a.model || d.hardware?.model || '').toLowerCase().includes(q) ||
+        (d.hardware?.make || d.vendor || '').toLowerCase().includes(q)
       );
     });
   }, [devices, search, subnetFilter, criticalityFilter, auditFilter]);
@@ -81,7 +82,7 @@ export const Assets: React.FC = () => {
         <div className="flex items-center gap-2">
           <a
             href={csvUrl}
-            download="netwatch-assets.csv"
+            download="seefscan-assets.csv"
             className="px-3.5 py-2 bg-white dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 text-xs font-semibold rounded border border-neutral-300 dark:border-neutral-700 transition-colors inline-flex items-center gap-1.5"
           >
             <Download className="w-3.5 h-3.5 text-emerald-500" />
@@ -89,7 +90,7 @@ export const Assets: React.FC = () => {
           </a>
           <a
             href={jsonUrl}
-            download="netwatch-assets.json"
+            download="seefscan-assets.json"
             className="px-3.5 py-2 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-950 text-xs font-semibold rounded hover:bg-neutral-800 dark:hover:bg-white transition-colors inline-flex items-center gap-1.5"
           >
             <Download className="w-3.5 h-3.5" />
@@ -269,7 +270,7 @@ export const Assets: React.FC = () => {
                           <span className="truncate max-w-44">{dev.customAlias || dev.name}</span>
                         </div>
                         <div className="text-[11px] text-neutral-400 truncate max-w-44">
-                          {[a.model, a.serialNumber].filter(Boolean).join(' · ') || dev.vendor}
+                          {[a.model || dev.hardware?.model, a.serialNumber || dev.hardware?.serialNumber].filter(Boolean).join(' · ') || dev.hardware?.make || dev.vendor}
                         </div>
                       </td>
 

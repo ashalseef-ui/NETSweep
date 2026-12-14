@@ -10,13 +10,11 @@ import {
   FolderOpen,
   Sun,
   Moon,
-  Github,
-  ExternalLink,
-  Code2,
   Database,
   AlertCircle,
   RotateCw,
-  Palette
+  Palette,
+  Radar
 } from 'lucide-react';
 
 export const Settings: React.FC = () => {
@@ -184,7 +182,7 @@ export const Settings: React.FC = () => {
         </div>
 
         <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed font-medium">
-          Your network data stays strictly on this computer. NetWatch operates 100% locally with zero cloud dependencies.
+          Your network data stays strictly on this computer. SeefScan operates 100% locally with zero cloud dependencies.
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
@@ -215,7 +213,7 @@ export const Settings: React.FC = () => {
             Local Storage Engine
           </div>
           <div className="p-2.5 rounded bg-neutral-100 dark:bg-neutral-900 font-mono text-[11px] text-neutral-700 dark:text-neutral-300 flex items-center justify-between break-all">
-            <span>{dbStats?.dbPath || '~/.netwatch/netwatch.db'}</span>
+            <span>{dbStats?.dbPath || '~/.seefscan/seefscan.db'}</span>
             <span className="text-[10px] text-emerald-600 dark:text-emerald-400 shrink-0 ml-2 font-sans font-semibold">
               {(dbStats?.storageEngine || capabilities?.storageEngine) === 'sqlite' ? 'SQLite WAL' : 'JSON Ledger'}
             </span>
@@ -236,7 +234,7 @@ export const Settings: React.FC = () => {
                 Launch at startup
               </div>
               <div className="text-neutral-400 text-[11px]">
-                Start NetWatch in system tray on Windows boot via HKCU Run registry
+                Start SeefScan in system tray on Windows boot via HKCU Run registry
               </div>
             </div>
             <button
@@ -601,7 +599,7 @@ export const Settings: React.FC = () => {
 
         {/* Dynamic File Path */}
         <div className="p-2.5 rounded bg-neutral-100 dark:bg-neutral-900 font-mono text-[11px] text-neutral-700 dark:text-neutral-300 flex items-center justify-between break-all border border-neutral-200 dark:border-neutral-800">
-          <span className="truncate">{dbStats?.dbPath || '~/.netwatch/netwatch.db'}</span>
+          <span className="truncate">{dbStats?.dbPath || '~/.seefscan/seefscan.db'}</span>
           <span className="text-[10px] text-emerald-600 dark:text-emerald-400 shrink-0 ml-2 font-sans font-medium">
             {(dbStats?.storageEngine || capabilities?.storageEngine) === 'sqlite' ? 'SQLite WAL' : 'Local JSON Ledger'}
           </span>
@@ -675,14 +673,14 @@ export const Settings: React.FC = () => {
         </div>
       </div>
 
-      {/* About & Developer Identity */}
+      {/* About & System Info */}
       <div className="nw-surface border p-4 shadow-xs transition-colors">
         <div className="flex items-start justify-between flex-wrap gap-3">
           <div className="flex items-center gap-3">
-            <img src="/favicon.svg" alt="NETWATCH Logo" className="w-10 h-10 rounded-xl shadow-xs shrink-0" />
+            <img src="/favicon.svg" alt="SeefScan Logo" className="w-10 h-10 rounded-xl shadow-xs shrink-0" />
             <div>
               <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 flex items-center gap-2">
-                NETWATCH Desktop
+                SeefScan Desktop
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
                   v0.2.0-alpha.1
                 </span>
@@ -692,17 +690,6 @@ export const Settings: React.FC = () => {
               </p>
             </div>
           </div>
-
-          <a
-            href="https://github.com/alwkala/NETWATCH"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 border border-neutral-300 dark:border-neutral-700 transition-colors"
-          >
-            <Github className="w-3.5 h-3.5" />
-            <span>GitHub Repository</span>
-            <ExternalLink className="w-3 h-3 text-neutral-400" />
-          </a>
         </div>
 
         <div className="mt-4 pt-4 border-t border-neutral-100 dark:border-neutral-800/80 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
@@ -728,11 +715,11 @@ export const Settings: React.FC = () => {
 
           <div className="p-3 rounded bg-neutral-50 dark:bg-neutral-950/50 border border-neutral-200/60 dark:border-neutral-800/60">
             <span className="text-[10px] uppercase tracking-wider font-semibold text-neutral-400 block mb-1">
-              Studio &amp; Engineering
+              Discovery Mode
             </span>
             <span className="font-medium text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5">
-              <Code2 className="w-3.5 h-3.5 text-blue-500" />
-              Engineered by Alwkala
+              <Radar className="w-3.5 h-3.5 text-blue-500" />
+              100% Agentless / Zero Footprint
             </span>
           </div>
         </div>

@@ -46,9 +46,9 @@ export const TopRibbonNav: React.FC<TopRibbonNavProps> = ({
           onClick={() => navigateTo('dashboard')}
           className="flex items-center gap-2 text-left whitespace-nowrap shrink-0"
         >
-          <img src="/favicon.svg" alt="NETWATCH" className="w-6 h-6 rounded" />
+          <img src="/favicon.svg" alt="SeefScan" className="w-6 h-6 rounded" />
           <span className="text-sm font-bold tracking-tight font-[family-name:var(--font-display)] text-neutral-900 dark:text-neutral-100">
-            NETWATCH
+            SeefScan
           </span>
         </button>
       </div>

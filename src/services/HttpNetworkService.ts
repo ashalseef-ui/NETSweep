@@ -74,7 +74,7 @@ export class EngineError extends Error {
   }
 }
 
-/** NetworkService backed by the local NetWatch engine. */
+/** NetworkService backed by the local SeefScan engine. */
 export class HttpNetworkService implements NetworkService {
   constructor(private conn: EngineConnection) {}
 
@@ -95,7 +95,7 @@ export class HttpNetworkService implements NetworkService {
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
     } catch {
-      throw new EngineError('NetWatch engine is not reachable. Restart the application.', 'unreachable');
+      throw new EngineError('SeefScan engine is not reachable. Restart the application.', 'unreachable');
     }
     if (res.status === 204) return undefined as T;
     const text = await res.text();

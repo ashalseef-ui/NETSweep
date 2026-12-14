@@ -159,7 +159,7 @@ function inspectHttpOrTls(
           // ignore cert read errors
         }
       }
-      sock.write(`GET / HTTP/1.1\r\nHost: ${ip}\r\nUser-Agent: NETWATCH/0.2\r\nConnection: close\r\n\r\n`);
+      sock.write(`GET / HTTP/1.1\r\nHost: ${ip}\r\nUser-Agent: SeefScan/0.2\r\nConnection: close\r\n\r\n`);
     };
 
     if (useTls) {
@@ -180,13 +180,20 @@ function inspectHttpOrTls(
 }
 
 function inferFromBanners(banners: string[]): {
+  makeHint?: string;
   osHint?: string;
   modelHint?: string;
+  modelNumberHint?: string;
+  firmwareHint?: string;
   deviceTypeHint?: DeviceType;
 } {
-  const joined = banners.join(' ').toLowerCase();
+  const raw = banners.join(' · ');
+  const joined = raw.toLowerCase();
+  let makeHint: string | undefined;
   let osHint: string | undefined;
   let modelHint: string | undefined;
+  let modelNumberHint: string | undefined;
+  let firmwareHint: string | undefined;
   let deviceTypeHint: DeviceType | undefined;
 
   if (joined.includes('ubuntu')) osHint = 'Ubuntu Linux';
@@ -197,31 +204,91 @@ function inferFromBanners(banners: string[]): {
     osHint = 'OpenWrt Linux';
     deviceTypeHint = 'Router';
   } else if (joined.includes('routeros') || joined.includes('mikrotik')) {
+    makeHint = 'MikroTik';
     osHint = 'MikroTik RouterOS';
     deviceTypeHint = 'Network Device';
   } else if (joined.includes('dropbear')) {
     osHint = 'Embedded Linux (Dropbear)';
   } else if (joined.includes('windows') || joined.includes('microsoft-iis')) {
     osHint = 'Windows';
+  } else if (joined.includes('openssh') && joined.includes('apple')) {
+    makeHint = 'Apple, Inc.';
+    osHint = 'macOS';
   }
 
-  if (joined.includes('unifi')) {
-    modelHint = 'Ubiquiti UniFi';
+  // Router / Switch / Firewall / AP Model Extraction
+  const asusModel = raw.match(/\b(RT-[A-Z0-9-]+|ZenWiFi\s*[A-Z0-9-]+|GT-[A-Z0-9-]+)\b/i);
+  const tplinkModel = raw.match(/\b(Archer\s*[A-Z0-9-]+|Deco\s*[A-Z0-9-]+|TL-[A-Z0-9-]+|Omada\s*[A-Z0-9-]+)\b/i);
+  const netgearModel = raw.match(/\b(R[A-Z]{1,2}\d{3,4}[A-Z0-9]*|Orbi\s*[A-Z0-9-]+|Nighthawk\s*[A-Z0-9-]+|GS\d{3}[A-Z0-9]*)\b/i);
+  const hpPrinterModel = raw.match(/\b(HP\s*(?:LaserJet|OfficeJet|DeskJet|ENVY|Color\s+LaserJet)[^"·\r\n]{1,36})/i);
+  const brotherModel = raw.match(/\b((?:Brother\s+)?(?:MFC|HL|DCP)-[A-Z0-9-]+)\b/i);
+  const synologyModel = raw.match(/\b(DS\d{3,4}[a-z+]*|RS\d{3,4}[a-z+]*)\b/i);
+
+  if (joined.includes('unifi') || joined.includes('ubnt') || joined.includes('edgeos') || joined.includes('edgerouter')) {
+    makeHint = 'Ubiquiti Inc.';
+    modelHint = joined.includes('edgerouter')
+      ? 'Ubiquiti EdgeRouter'
+      : joined.includes('udm')
+      ? 'Ubiquiti UniFi Dream Machine'
+      : 'Ubiquiti UniFi';
+    deviceTypeHint = 'Network Device';
+  } else if (asusModel) {
+    makeHint = 'ASUSTek Computer Inc.';
+    modelHint = `ASUS ${asusModel[1]}`;
+    modelNumberHint = asusModel[1];
+    deviceTypeHint = 'Router';
+  } else if (tplinkModel) {
+    makeHint = 'TP-Link Technologies';
+    modelHint = `TP-Link ${tplinkModel[1]}`;
+    modelNumberHint = tplinkModel[1];
+    deviceTypeHint = 'Router';
+  } else if (netgearModel) {
+    makeHint = 'Netgear Inc.';
+    modelHint = `Netgear ${netgearModel[1]}`;
+    modelNumberHint = netgearModel[1];
     deviceTypeHint = 'Network Device';
   } else if (joined.includes('synology') || joined.includes('diskstation')) {
-    modelHint = 'Synology DSM NAS';
+    makeHint = 'Synology Inc.';
+    modelHint = synologyModel ? `Synology ${synologyModel[1]}` : 'Synology DiskStation NAS';
+    modelNumberHint = synologyModel?.[1];
+    firmwareHint = 'Synology DSM';
     deviceTypeHint = 'Server';
   } else if (joined.includes('qnap') || joined.includes('qts')) {
-    modelHint = 'QNAP NAS';
+    makeHint = 'QNAP Systems, Inc.';
+    modelHint = 'QNAP Turbo NAS';
+    firmwareHint = 'QNAP QTS';
+    deviceTypeHint = 'Server';
+  } else if (joined.includes('truenas') || joined.includes('freenas')) {
+    modelHint = 'TrueNAS Storage Server';
+    osHint = osHint || 'TrueNAS';
     deviceTypeHint = 'Server';
   } else if (joined.includes('proxmox')) {
     modelHint = 'Proxmox VE Host';
+    osHint = osHint || 'Proxmox VE (Debian)';
+    deviceTypeHint = 'Server';
+  } else if (joined.includes('esxi') || joined.includes('vmware')) {
+    makeHint = 'VMware';
+    modelHint = 'VMware ESXi Host';
+    osHint = osHint || 'VMware ESXi';
+    deviceTypeHint = 'Server';
+  } else if (joined.includes('idrac') || joined.includes('poweredge')) {
+    makeHint = 'Dell Inc.';
+    modelHint = joined.includes('idrac') ? 'Dell PowerEdge (iDRAC)' : 'Dell PowerEdge Server';
+    deviceTypeHint = 'Server';
+  } else if (joined.includes('ilo ') || joined.includes('integrated lights-out') || joined.includes('proliant')) {
+    makeHint = 'Hewlett Packard Enterprise';
+    modelHint = 'HPE ProLiant (iLO)';
     deviceTypeHint = 'Server';
   } else if (joined.includes('pfsense')) {
+    makeHint = 'Netgate';
     modelHint = 'pfSense Firewall';
     deviceTypeHint = 'Router';
   } else if (joined.includes('opnsense')) {
     modelHint = 'OPNsense Firewall';
+    deviceTypeHint = 'Router';
+  } else if (joined.includes('fortigate') || joined.includes('fortinet')) {
+    makeHint = 'Fortinet, Inc.';
+    modelHint = 'Fortinet FortiGate';
     deviceTypeHint = 'Router';
   } else if (joined.includes('home assistant')) {
     modelHint = 'Home Assistant Hub';
@@ -229,13 +296,26 @@ function inferFromBanners(banners: string[]): {
   } else if (joined.includes('pi-hole')) {
     modelHint = 'Pi-hole DNS Server';
     deviceTypeHint = 'Server';
-  } else if (joined.includes('hikvision') || joined.includes('reolink') || joined.includes('amcrest') || joined.includes('rtsp')) {
+  } else if (hpPrinterModel) {
+    makeHint = 'HP Inc.';
+    modelHint = hpPrinterModel[1].trim();
+    deviceTypeHint = 'Printer';
+  } else if (brotherModel) {
+    makeHint = 'Brother Industries, Ltd.';
+    modelHint = brotherModel[1].startsWith('Brother') ? brotherModel[1] : `Brother ${brotherModel[1]}`;
+    modelNumberHint = brotherModel[1];
+    deviceTypeHint = 'Printer';
+  } else if (joined.includes('hikvision') || joined.includes('reolink') || joined.includes('amcrest') || joined.includes('dahua') || joined.includes('axis') || joined.includes('rtsp')) {
+    if (joined.includes('hikvision')) { makeHint = 'Hikvision'; modelHint = 'Hikvision IP Camera'; }
+    else if (joined.includes('reolink')) { makeHint = 'Reolink'; modelHint = 'Reolink IP Camera'; }
+    else if (joined.includes('dahua')) { makeHint = 'Dahua'; modelHint = 'Dahua IP Camera'; }
+    else if (joined.includes('axis')) { makeHint = 'Axis Communications'; modelHint = 'Axis Network Camera'; }
     deviceTypeHint = 'Camera';
   } else if (joined.includes('cups') || joined.includes('laserjet') || joined.includes('brother') || joined.includes('epson')) {
     deviceTypeHint = 'Printer';
   }
 
-  return { osHint, modelHint, deviceTypeHint };
+  return { makeHint, osHint, modelHint, modelNumberHint, firmwareHint, deviceTypeHint };
 }
 
 export async function grabServiceBanners(
@@ -245,8 +325,11 @@ export async function grabServiceBanners(
 ): Promise<{
   services: DeviceService[];
   evidence: DiscoveryEvidence[];
+  makeHint?: string;
   osHint?: string;
   modelHint?: string;
+  modelNumberHint?: string;
+  firmwareHint?: string;
   deviceTypeHint?: DeviceType;
 }> {
   if (openServices.length === 0 || signal?.aborted) {
@@ -361,6 +444,16 @@ export async function grabServiceBanners(
             ip,
             key: `http_${svc.port}_powered`,
             value: info.poweredBy,
+            observedAt: now,
+          });
+        }
+        if (info.authRealm) {
+          collectedStrings.push(info.authRealm);
+          evidence.push({
+            source: 'HTTP',
+            ip,
+            key: `http_${svc.port}_realm`,
+            value: info.authRealm,
             observedAt: now,
           });
         }

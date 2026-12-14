@@ -211,11 +211,11 @@ async function bootstrap() {
     const devices = store.getDevices();
     if (format === 'json') {
       res.setHeader('Content-Type', 'application/json');
-      res.setHeader('Content-Disposition', 'attachment; filename="netwatch-assets.json"');
+      res.setHeader('Content-Disposition', 'attachment; filename="seefscan-assets.json"');
       return res.send(JSON.stringify(devices, null, 2));
     }
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="netwatch-assets.csv"');
+    res.setHeader('Content-Disposition', 'attachment; filename="seefscan-assets.csv"');
     return res.send(devicesToCsv(devices));
   });
 
@@ -413,11 +413,11 @@ async function bootstrap() {
   }
 
   app.listen(PORT, HOST, () => {
-    console.log(`NETWATCH live engine listening on http://${HOST}:${PORT}`);
+    console.log(`SeefScan live engine listening on http://${HOST}:${PORT}`);
   });
 }
 
 bootstrap().catch(err => {
-  console.error('Failed to start NETWATCH server:', err);
+  console.error('Failed to start SeefScan server:', err);
   process.exit(1);
 });

@@ -87,10 +87,21 @@ export const DeviceDetails: React.FC = () => {
 
   const mdnsHost = mdnsItems.find(e => e.key === 'hostname')?.value;
   const mdnsServices = mdnsItems.filter(e => e.key === 'service').map(e => e.value);
+  const mdnsTxtRecords = mdnsItems.filter(e => e.key.startsWith('txt_'));
 
   const ssdpST = ssdpItems.find(e => e.key === 'st')?.value;
   const ssdpServer = ssdpItems.find(e => e.key === 'server')?.value;
   const ssdpLocation = ssdpItems.find(e => e.key === 'location')?.value;
+  const ssdpMake = ssdpItems.find(e => e.key === 'upnp_manufacturer')?.value;
+  const ssdpModel = ssdpItems.find(e => e.key === 'upnp_model')?.value;
+  const ssdpModelNum = ssdpItems.find(e => e.key === 'upnp_model_number')?.value;
+  const ssdpSerial = ssdpItems.find(e => e.key === 'upnp_serial')?.value;
+
+  const hw = selectedDevice.hardware;
+  const displayMake = hw?.make || selectedDevice.vendor;
+  const displayModel = hw?.model || selectedDevice.asset?.model;
+  const displaySerial = hw?.serialNumber || selectedDevice.asset?.serialNumber;
+  const displayOs = selectedDevice.os || hw?.firmware;
 
   const nbnsName = nbnsItems.find(e => e.key === 'hostname')?.value;
   const nbnsUnitID = nbnsItems.find(e => e.key === 'unit_id')?.value;
@@ -249,7 +260,13 @@ export const DeviceDetails: React.FC = () => {
                 <span>·</span>
                 <span>{selectedDevice.mac}</span>
                 <span>·</span>
-                <span className="font-sans text-neutral-600 dark:text-neutral-400">{selectedDevice.vendor}</span>
+                <span className="font-sans text-neutral-600 dark:text-neutral-400">{displayMake}</span>
+                {displayModel && (
+                  <>
+                    <span>·</span>
+                    <span className="font-sans font-medium text-neutral-800 dark:text-neutral-200">{displayModel}</span>
+                  </>
+                )}
               </div>
 
               {otherNames.length > 0 && (
@@ -295,14 +312,14 @@ export const DeviceDetails: React.FC = () => {
               onClick={handleScanServices}
               disabled={isScanningPorts || selectedDevice.status === 'offline'}
               className="px-3 py-1.5 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 rounded text-xs font-medium border border-neutral-300 dark:border-neutral-700 flex items-center gap-1.5 transition-colors disabled:opacity-50"
-              title="Scan TCP/UDP service ports"
+              title="Scan open TCP ports and inspect UPnP XML, SNMP MIB, and HTTP/TLS/SSH hardware metadata"
             >
               {isScanningPorts ? (
                 <RotateCw className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <Terminal className="w-3.5 h-3.5" />
               )}
-              <span>Scan Ports</span>
+              <span>Inspect Hardware &amp; Ports</span>
             </button>
 
             <button
@@ -549,60 +566,117 @@ export const DeviceDetails: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Device Information Card */}
         <div className="nw-surface border p-4 space-y-2.5 transition-colors">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-900 dark:text-neutral-100 border-b border-neutral-100 dark:border-neutral-800 pb-2">
-            <Shield className="w-3.5 h-3.5 text-neutral-500" />
-            <span>Network Identification</span>
+          <div className="flex items-center justify-between gap-2 border-b border-neutral-100 dark:border-neutral-800 pb-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-900 dark:text-neutral-100">
+              <Shield className="w-3.5 h-3.5 text-neutral-500" />
+              <span>Hardware &amp; Network Identification</span>
+            </div>
+            {hw?.detectedVia && hw.detectedVia.length > 0 && (
+              <div className="flex items-center gap-1 flex-wrap justify-end">
+                {hw.detectedVia.map(src => (
+                  <span
+                    key={src}
+                    className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/80"
+                  >
+                    {src}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="space-y-2 text-xs">
-            <div className="flex justify-between py-1 border-b border-neutral-100 dark:border-neutral-800/60">
-              <span className="text-neutral-500">IP Address</span>
+            <div className="flex justify-between gap-4 py-1 border-b border-neutral-100 dark:border-neutral-800/60">
+              <span className="text-neutral-500 shrink-0">IP Address</span>
               <span className="font-mono font-semibold text-neutral-900 dark:text-neutral-100">
                 {selectedDevice.ip}
               </span>
             </div>
 
-            <div className="flex justify-between py-1 border-b border-neutral-100 dark:border-neutral-800/60">
-              <span className="text-neutral-500">MAC Address</span>
+            <div className="flex justify-between gap-4 py-1 border-b border-neutral-100 dark:border-neutral-800/60">
+              <span className="text-neutral-500 shrink-0">MAC Address</span>
               <span className="font-mono text-neutral-800 dark:text-neutral-200">
                 {selectedDevice.mac}
               </span>
             </div>
 
-            <div className="flex justify-between py-1 border-b border-neutral-100 dark:border-neutral-800/60">
-              <span className="text-neutral-500">Hostname</span>
-              <span className="font-mono text-neutral-800 dark:text-neutral-200">
+            <div className="flex justify-between gap-4 py-1 border-b border-neutral-100 dark:border-neutral-800/60">
+              <span className="text-neutral-500 shrink-0">Hostname</span>
+              <span className="font-mono text-neutral-800 dark:text-neutral-200 text-right break-all">
                 {selectedDevice.hostname}
               </span>
             </div>
 
-            <div className="flex justify-between py-1 border-b border-neutral-100 dark:border-neutral-800/60">
-              <span className="text-neutral-500">Vendor</span>
-              <span className="font-medium text-neutral-800 dark:text-neutral-200">
-                {selectedDevice.vendor}
+            <div className="flex justify-between gap-4 py-1 border-b border-neutral-100 dark:border-neutral-800/60">
+              <span className="text-neutral-500 shrink-0">Make / Manufacturer</span>
+              <span className="font-medium text-neutral-800 dark:text-neutral-200 text-right">
+                {displayMake}
               </span>
             </div>
 
-            <div className="flex justify-between py-1 border-b border-neutral-100 dark:border-neutral-800/60">
-              <span className="text-neutral-500">Device Type</span>
+            <div className="flex justify-between gap-4 py-1 border-b border-neutral-100 dark:border-neutral-800/60">
+              <span className="text-neutral-500 shrink-0">Hardware Model</span>
+              <span className="font-medium text-neutral-800 dark:text-neutral-200 text-right">
+                {displayModel ? (
+                  <>
+                    {displayModel}
+                    {hw?.modelNumber && hw.modelNumber !== displayModel && (
+                      <span className="ml-1.5 font-mono text-[11px] text-neutral-500">({hw.modelNumber})</span>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-neutral-400 italic font-normal">
+                    Run Full Scan or Inspect Hardware
+                  </span>
+                )}
+              </span>
+            </div>
+
+            {displaySerial && (
+              <div className="flex justify-between gap-4 py-1 border-b border-neutral-100 dark:border-neutral-800/60">
+                <span className="text-neutral-500 shrink-0">Serial Number</span>
+                <span className="font-mono text-neutral-800 dark:text-neutral-200 text-right">
+                  {displaySerial}
+                </span>
+              </div>
+            )}
+
+            <div className="flex justify-between gap-4 py-1 border-b border-neutral-100 dark:border-neutral-800/60">
+              <span className="text-neutral-500 shrink-0">Device Type</span>
               <span className="font-medium text-neutral-800 dark:text-neutral-200">
                 {selectedDevice.type}
               </span>
             </div>
 
-            {selectedDevice.os && (
-              <div className="flex justify-between py-1 border-b border-neutral-100 dark:border-neutral-800/60">
-                <span className="text-neutral-500">OS / Firmware</span>
-                <span className="font-medium text-neutral-800 dark:text-neutral-200">
-                  {selectedDevice.os}
+            {displayOs && (
+              <div className="flex justify-between gap-4 py-1 border-b border-neutral-100 dark:border-neutral-800/60">
+                <span className="text-neutral-500 shrink-0">OS / Firmware</span>
+                <span className="font-medium text-neutral-800 dark:text-neutral-200 text-right">
+                  {displayOs}
+                </span>
+              </div>
+            )}
+
+            {(hw?.cpu || hw?.memoryGb !== undefined || hw?.board || hw?.architecture) && (
+              <div className="flex justify-between gap-4 py-1 border-b border-neutral-100 dark:border-neutral-800/60">
+                <span className="text-neutral-500 shrink-0">Hardware Specs</span>
+                <span className="font-mono text-[11px] text-neutral-800 dark:text-neutral-200 text-right">
+                  {[
+                    hw?.cpu,
+                    hw?.memoryGb !== undefined ? `${hw.memoryGb} GB RAM` : undefined,
+                    hw?.board,
+                    hw?.architecture,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </span>
               </div>
             )}
 
             {selectedDevice.notes && (
-              <div className="flex justify-between py-1">
-                <span className="text-neutral-500">Notes</span>
-                <span className="text-neutral-700 dark:text-neutral-300 italic">
+              <div className="flex justify-between gap-4 py-1">
+                <span className="text-neutral-500 shrink-0">Notes</span>
+                <span className="text-neutral-700 dark:text-neutral-300 italic text-right">
                   {selectedDevice.notes}
                 </span>
               </div>
@@ -748,6 +822,16 @@ export const DeviceDetails: React.FC = () => {
                     </div>
                   </div>
                 )}
+                {mdnsTxtRecords.length > 0 && (
+                  <div className="pt-1 border-t border-neutral-200/60 dark:border-neutral-700/60 space-y-1">
+                    {mdnsTxtRecords.slice(0, 6).map((txt, idx) => (
+                      <div key={`${txt.key}-${idx}`} className="flex justify-between gap-2 text-[10px]">
+                        <span className="text-neutral-500 font-sans shrink-0">{txt.key.replace(/^txt_/, '')}:</span>
+                        <span className="text-neutral-800 dark:text-neutral-200 truncate" title={txt.value}>{txt.value}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -762,6 +846,26 @@ export const DeviceDetails: React.FC = () => {
               <p className="text-[11px] text-neutral-400 italic">No UPnP announcements observed</p>
             ) : (
               <div className="space-y-1.5 font-mono text-[11px]">
+                {ssdpMake && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-neutral-500 font-sans shrink-0">Manufacturer:</span>
+                    <span className="text-neutral-800 dark:text-neutral-200 truncate" title={ssdpMake}>{ssdpMake}</span>
+                  </div>
+                )}
+                {ssdpModel && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-neutral-500 font-sans shrink-0">Model:</span>
+                    <span className="text-neutral-800 dark:text-neutral-200 truncate" title={ssdpModel}>
+                      {ssdpModel}{ssdpModelNum && ssdpModelNum !== ssdpModel ? ` (${ssdpModelNum})` : ''}
+                    </span>
+                  </div>
+                )}
+                {ssdpSerial && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-neutral-500 font-sans shrink-0">Serial:</span>
+                    <span className="text-neutral-800 dark:text-neutral-200 truncate">{ssdpSerial}</span>
+                  </div>
+                )}
                 {ssdpST && (
                   <div className="flex justify-between gap-2">
                     <span className="text-neutral-500 font-sans shrink-0">Target:</span>
@@ -778,8 +882,12 @@ export const DeviceDetails: React.FC = () => {
                   <div className="pt-1.5 border-t border-neutral-200/60 dark:border-neutral-700/60">
                     <div className="flex items-center justify-between text-[10px]">
                       <span className="text-neutral-500 font-sans">Location URL:</span>
-                      <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800/60 font-sans text-[10px]">
-                        Recorded — not fetched
+                      <span className={`px-1.5 py-0.5 rounded border font-sans text-[10px] ${
+                        ssdpMake || ssdpModel
+                          ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800/60'
+                          : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border-amber-200 dark:border-amber-800/60'
+                      }`}>
+                        {ssdpMake || ssdpModel ? 'XML Inspected' : 'Pending Full Scan'}
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2 mt-1 bg-white dark:bg-neutral-900 p-1.5 rounded border border-neutral-200/80 dark:border-neutral-700/80">

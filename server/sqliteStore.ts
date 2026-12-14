@@ -58,7 +58,15 @@ export class SqliteStorageBackend {
     if (!DatabaseSync) return null;
     try {
       fs.mkdirSync(dataDir, { recursive: true });
-      const dbPath = path.join(dataDir, 'netwatch.db');
+      const dbPath = path.join(dataDir, 'seefscan.db');
+      const legacyDbPath = path.join(dataDir, 'netwatch.db');
+      if (!fs.existsSync(dbPath) && fs.existsSync(legacyDbPath)) {
+        try {
+          fs.copyFileSync(legacyDbPath, dbPath);
+        } catch {
+          // ignore migration copy error
+        }
+      }
       const db = new DatabaseSync(dbPath);
       return new SqliteStorageBackend(dbPath, db);
     } catch {

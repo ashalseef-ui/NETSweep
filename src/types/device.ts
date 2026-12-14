@@ -76,6 +76,19 @@ export interface DeviceAssetInfo {
   vlanId?: string;
 }
 
+export interface HardwareDetails {
+  make?: string;
+  model?: string;
+  modelNumber?: string;
+  serialNumber?: string;
+  firmware?: string;
+  cpu?: string;
+  memoryGb?: number;
+  architecture?: string;
+  board?: string;
+  detectedVia?: string[];
+}
+
 export interface Device {
   id: string;
   name: string;
@@ -102,6 +115,7 @@ export interface Device {
   subnetId?: string;
   subnetCidr?: string;
   vlanId?: string;
+  hardware?: HardwareDetails;
   asset?: DeviceAssetInfo;
   services?: DeviceService[];
   history?: DeviceEvent[];

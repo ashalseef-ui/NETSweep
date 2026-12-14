@@ -56,7 +56,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onToggleMobileMenu, onOpenComman
       case 'settings':
         return 'Settings & Privacy';
       default:
-        return 'NetWatch';
+        return 'SeefScan';
     }
   };
 

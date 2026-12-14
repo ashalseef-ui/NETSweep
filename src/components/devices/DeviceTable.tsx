@@ -68,7 +68,7 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
       result = result.filter(d => (d.trustStatus || 'unknown') === trustFilter);
     }
 
-    // Search query (name, ip, mac, vendor, hostname)
+    // Search query (name, ip, mac, vendor, make, model, serial, hostname)
     if (deferredSearch.trim()) {
       const q = deferredSearch.toLowerCase().trim();
       result = result.filter(
@@ -79,6 +79,12 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
           d.ip.toLowerCase().includes(q) ||
           d.mac.toLowerCase().includes(q) ||
           d.vendor.toLowerCase().includes(q) ||
+          (d.hardware?.make || '').toLowerCase().includes(q) ||
+          (d.hardware?.model || '').toLowerCase().includes(q) ||
+          (d.hardware?.modelNumber || '').toLowerCase().includes(q) ||
+          (d.hardware?.serialNumber || '').toLowerCase().includes(q) ||
+          (d.asset?.model || '').toLowerCase().includes(q) ||
+          (d.os || '').toLowerCase().includes(q) ||
           (d.subnetCidr || '').toLowerCase().includes(q) ||
           (d.asset?.assetTag || '').toLowerCase().includes(q) ||
           (d.asset?.owner || '').toLowerCase().includes(q)
@@ -153,7 +159,7 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder="Search devices by IP, name, MAC, vendor..."
+              placeholder="Search IP, name, MAC, make, model..."
               className="w-full bg-white dark:bg-neutral-800 text-xs text-neutral-900 dark:text-neutral-100 pl-8 pr-7 py-1.5 rounded border border-neutral-300 dark:border-neutral-700 focus:outline-hidden focus:border-neutral-500 placeholder:text-neutral-400 transition-colors"
             />
             {searchQuery && (
@@ -261,7 +267,7 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                   className="py-2.5 px-3 cursor-pointer hover:text-neutral-900 dark:hover:text-neutral-200 hidden md:table-cell"
                 >
                   <div className="flex items-center gap-1">
-                    <span>Vendor</span>
+                    <span>Make / Model</span>
                     <ArrowUpDown className="w-3 h-3 opacity-60" />
                   </div>
                 </th>
@@ -364,9 +370,16 @@ export const DeviceTable: React.FC<DeviceTableProps> = ({
                       </td>
                     )}
 
-                    {/* Vendor */}
-                    <td className="py-2 px-3 text-neutral-600 dark:text-neutral-400 truncate max-w-35 hidden md:table-cell">
-                      {device.vendor}
+                    {/* Make & Model */}
+                    <td className="py-2 px-3 max-w-48 hidden md:table-cell">
+                      <div className="text-neutral-700 dark:text-neutral-300 font-medium truncate">
+                        {device.hardware?.make || device.vendor}
+                      </div>
+                      {(device.hardware?.model || device.asset?.model || device.os) && (
+                        <div className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                          {device.hardware?.model || device.asset?.model || device.os}
+                        </div>
+                      )}
                     </td>
 
                     {/* Type with icon */}

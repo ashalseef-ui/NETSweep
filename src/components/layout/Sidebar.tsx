@@ -11,7 +11,6 @@ import {
   Settings,
   ShieldCheck,
   Wifi,
-  Github,
   X,
   Layers,
   Waypoints,
@@ -90,9 +89,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             onClick={() => handleNav('dashboard')}
             className="p-1.5 rounded-[var(--nw-radius)] hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 transition-colors"
-            title={`NETWATCH — ${activeTheme.name}`}
+            title={`SeefScan — ${activeTheme.name}`}
           >
-            <img src="/favicon.svg" alt="NETWATCH" className="w-6 h-6 rounded shadow-xs" />
+            <img src="/favicon.svg" alt="SeefScan" className="w-6 h-6 rounded shadow-xs" />
           </button>
 
           <nav className="w-full space-y-1">
@@ -138,10 +137,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="p-3 overflow-y-auto">
         <div className="flex items-center justify-between px-2 py-2 mb-4">
           <div className="flex items-center gap-2.5">
-            <img src="/favicon.svg" alt="NETWATCH" className="w-6 h-6 rounded shadow-xs shrink-0" />
+            <img src="/favicon.svg" alt="SeefScan" className="w-6 h-6 rounded shadow-xs shrink-0" />
             <div>
               <div className="text-sm font-bold tracking-tight text-neutral-900 dark:text-neutral-100 leading-none font-[family-name:var(--font-display)]">
-                NETWATCH
+                SeefScan
               </div>
               <div className="text-[10px] text-neutral-500 dark:text-neutral-400 leading-none mt-1">
                 {activeTheme.name}
@@ -347,22 +346,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="px-2.5 py-1.5 rounded-[var(--nw-radius)] bg-neutral-200/60 dark:bg-neutral-800/60 border border-neutral-300/50 dark:border-neutral-700/70 flex items-center justify-between">
             <div className="min-w-0">
               <div className="text-[10px] font-bold text-neutral-800 dark:text-neutral-200 truncate leading-tight flex items-center gap-1.5">
-                <span>NETWATCH</span>
+                <span>SeefScan</span>
                 <span className="font-mono text-[9px] font-normal text-neutral-500 dark:text-neutral-400">v0.2.0</span>
               </div>
               <div className="text-[9px] text-neutral-500 dark:text-neutral-400 truncate leading-tight">
-                By <span className="font-semibold text-neutral-700 dark:text-neutral-300">Alwkala</span>
+                Agentless LAN Discovery
               </div>
             </div>
-            <a
-              href="https://github.com/alwkala/NETWATCH"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="p-1 text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-300/50 dark:hover:bg-neutral-700/50 rounded transition-colors"
-              title="View source on GitHub"
-            >
-              <Github className="w-3.5 h-3.5" />
-            </a>
           </div>
         </div>
       </div>

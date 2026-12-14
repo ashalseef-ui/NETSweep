@@ -7,6 +7,7 @@ import type {
   DevicePatch,
   DeviceService,
   DiscoveryEvidence,
+  HardwareDetails,
   MaintenanceResult,
   Settings,
   SnmpLinkNeighbor,
@@ -36,12 +37,27 @@ interface LedgerState {
 }
 
 function resolveDataDir(): string {
-  const homeDir = path.join(os.homedir(), '.netwatch');
+  const homeDir = path.join(os.homedir(), '.seefscan');
+  const legacyHomeDir = path.join(os.homedir(), '.netwatch');
   try {
     fs.mkdirSync(homeDir, { recursive: true });
+    if (fs.existsSync(legacyHomeDir)) {
+      for (const file of ['netwatch.db', 'ledger.json']) {
+        const src = path.join(legacyHomeDir, file);
+        const destName = file === 'netwatch.db' ? 'seefscan.db' : file;
+        const dst = path.join(homeDir, destName);
+        if (fs.existsSync(src) && !fs.existsSync(dst)) {
+          try {
+            fs.copyFileSync(src, dst);
+          } catch {
+            // ignore copy error
+          }
+        }
+      }
+    }
     return homeDir;
   } catch {
-    const fallback = '/tmp/netwatch-data';
+    const fallback = '/tmp/seefscan-data';
     fs.mkdirSync(fallback, { recursive: true });
     return fallback;
   }
@@ -296,8 +312,32 @@ export class LedgerStore {
                 ...(host.asset || {}),
                 ...(prev.asset || {}),
                 model: prev.asset?.model || host.asset?.model,
+                serialNumber: prev.asset?.serialNumber || host.asset?.serialNumber,
                 switchPort: prev.asset?.switchPort || host.asset?.switchPort,
                 vlanId: prev.asset?.vlanId || host.asset?.vlanId,
+              }
+            : undefined;
+
+        const mergedHardware: HardwareDetails | undefined =
+          prev.hardware || host.hardware
+            ? {
+                ...(prev.hardware || {}),
+                ...(host.hardware || {}),
+                make: host.hardware?.make || prev.hardware?.make,
+                model: host.hardware?.model || prev.hardware?.model,
+                modelNumber: host.hardware?.modelNumber || prev.hardware?.modelNumber,
+                serialNumber: host.hardware?.serialNumber || prev.hardware?.serialNumber,
+                firmware: host.hardware?.firmware || prev.hardware?.firmware,
+                cpu: host.hardware?.cpu || prev.hardware?.cpu,
+                memoryGb: host.hardware?.memoryGb ?? prev.hardware?.memoryGb,
+                architecture: host.hardware?.architecture || prev.hardware?.architecture,
+                board: host.hardware?.board || prev.hardware?.board,
+                detectedVia: Array.from(
+                  new Set([
+                    ...(prev.hardware?.detectedVia || []),
+                    ...(host.hardware?.detectedVia || []),
+                  ])
+                ),
               }
             : undefined;
 
@@ -307,17 +347,23 @@ export class LedgerStore {
           hostname: host.hostname || prev.hostname,
           ip: host.ip,
           mac: host.isRouted ? '—' : host.mac && host.mac !== '—' ? host.mac : prev.mac,
-          vendor: host.vendor && host.vendor !== 'Unknown Vendor' ? host.vendor : prev.vendor,
+          vendor:
+            host.vendor && host.vendor !== 'Unknown Vendor' && host.vendor !== 'Private / Randomized MAC'
+              ? host.vendor
+              : prev.vendor !== 'Unknown Vendor'
+              ? prev.vendor
+              : host.vendor,
           type: prev.type === 'Unknown' ? host.type : prev.type,
           status: 'online',
           isLocalHost: host.isLocalHost ?? prev.isLocalHost,
           isRouted: host.isRouted ?? prev.isRouted,
           lastSeen: now,
           latencyMs: host.latencyMs,
-          os: prev.os || host.os,
+          os: host.os || prev.os,
           subnetId: host.subnetId ?? prev.subnetId,
           subnetCidr: host.subnetCidr ?? prev.subnetCidr,
           vlanId: prev.vlanId ?? host.vlanId,
+          hardware: mergedHardware,
           asset: mergedAsset,
           services: host.services && host.services.length > 0 ? host.services : prev.services,
           evidence: mergedEvidence,
@@ -451,7 +497,9 @@ export class LedgerStore {
     services: DeviceService[],
     extraEvidence: DiscoveryEvidence[] = [],
     osHint?: string,
-    modelHint?: string
+    modelHint?: string,
+    hardwarePatch?: HardwareDetails,
+    vendorPatch?: string
   ): WireDevice | undefined {
     const idx = this.state.devices.findIndex(d => d.id === id);
     if (idx === -1) return undefined;
@@ -459,18 +507,41 @@ export class LedgerStore {
     const mergedEvidence = [...extraEvidence, ...(prev.evidence || [])].filter(
       (ev, i, arr) => arr.findIndex(x => x.source === ev.source && x.key === ev.key && x.value === ev.value) === i
     );
-    const updatedAsset = modelHint
-      ? {
-          ...(prev.asset || {}),
-          model: prev.asset?.model || modelHint,
-        }
-      : prev.asset;
+    const resolvedModel = modelHint || hardwarePatch?.model;
+    const resolvedSerial = hardwarePatch?.serialNumber;
+    const updatedAsset =
+      resolvedModel || resolvedSerial
+        ? {
+            ...(prev.asset || {}),
+            model: prev.asset?.model || resolvedModel,
+            serialNumber: prev.asset?.serialNumber || resolvedSerial,
+          }
+        : prev.asset;
+
+    const mergedHardware: HardwareDetails | undefined =
+      prev.hardware || hardwarePatch
+        ? {
+            ...(prev.hardware || {}),
+            ...(hardwarePatch || {}),
+            detectedVia: Array.from(
+              new Set([
+                ...(prev.hardware?.detectedVia || []),
+                ...(hardwarePatch?.detectedVia || []),
+              ])
+            ),
+          }
+        : undefined;
 
     this.state.devices[idx] = {
       ...prev,
       services,
       evidence: mergedEvidence,
-      os: prev.os || osHint,
+      vendor:
+        vendorPatch && (prev.vendor === 'Unknown Vendor' || prev.vendor === 'Private / Randomized MAC' || prev.vendor === 'This Device')
+          ? vendorPatch
+          : prev.vendor,
+      os: osHint || prev.os,
+      hardware: mergedHardware,
       asset: updatedAsset,
     };
     this.persist();

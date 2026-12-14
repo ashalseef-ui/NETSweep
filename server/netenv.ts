@@ -585,12 +585,45 @@ function resolveMulticastInterfaces(interfaceIps?: string[]): string[] {
   return Array.from(new Set(ips));
 }
 
+function buildMdnsQueryPacket(serviceNames: string[]): Buffer {
+  const header = Buffer.alloc(12);
+  header.writeUInt16BE(0x0000, 0);
+  header.writeUInt16BE(0x0000, 2);
+  header.writeUInt16BE(serviceNames.length, 4);
+  const chunks: Buffer[] = [header];
+  for (const name of serviceNames) {
+    const qName = encodeDnsName(name);
+    const qTail = Buffer.alloc(4);
+    qTail.writeUInt16BE(12, 0); // PTR
+    qTail.writeUInt16BE(1, 2); // IN
+    chunks.push(qName, qTail);
+  }
+  return Buffer.concat(chunks);
+}
+
+const MDNS_TXT_KEY_MAP: Record<string, string> = {
+  model: 'txt_model',
+  am: 'txt_am',
+  md: 'txt_md',
+  ty: 'txt_ty',
+  product: 'txt_product',
+  usb_mdl: 'txt_usb_mdl',
+  usb_mfg: 'txt_usb_mfg',
+  mfg: 'txt_mfg',
+  manufacturer: 'txt_make',
+  make: 'txt_make',
+  osxvers: 'txt_osxvers',
+  os: 'txt_os',
+  serial: 'txt_serial',
+  sn: 'txt_serial',
+};
+
 /**
  * Real UDP multicast mDNS / DNS-SD probe over 224.0.0.251:5353.
- * Sends probes explicitly out of each selected local interface.
+ * Sends probes explicitly out of each selected local interface and parses PTR, A, SRV, and TXT hardware records.
  */
 export async function queryMdns(
-  timeoutMs = 900,
+  timeoutMs = 950,
   interfaceIps?: string[],
   signal?: AbortSignal
 ): Promise<Map<string, DiscoveryEvidence[]>> {
@@ -599,15 +632,16 @@ export async function queryMdns(
   if (targetIfaces.length === 0 || signal?.aborted) return results;
 
   const now = new Date().toISOString();
-  const header = Buffer.alloc(12);
-  header.writeUInt16BE(0x0000, 0);
-  header.writeUInt16BE(0x0000, 2);
-  header.writeUInt16BE(1, 4);
-  const qName = encodeDnsName('_services._dns-sd._udp.local');
-  const qTail = Buffer.alloc(4);
-  qTail.writeUInt16BE(12, 0);
-  qTail.writeUInt16BE(1, 2);
-  const pkt = Buffer.concat([header, qName, qTail]);
+  const pkt = buildMdnsQueryPacket([
+    '_services._dns-sd._udp.local',
+    '_device-info._tcp.local',
+    '_airplay._tcp.local',
+    '_googlecast._tcp.local',
+    '_ipp._tcp.local',
+    '_printer._tcp.local',
+    '_smb._tcp.local',
+    '_companion-link._tcp.local',
+  ]);
 
   return new Promise(resolve => {
     const sockets: dgram.Socket[] = [];
@@ -682,6 +716,24 @@ export async function queryMdns(
             } else if (rType === 1 && rrName.name.endsWith('.local')) {
               if (!list.some(e => e.key === 'hostname' && e.value === rrName.name)) {
                 list.push({ source: 'mDNS', ip, key: 'hostname', value: rrName.name, observedAt: now });
+              }
+            } else if (rType === 16 && rdLen > 0) {
+              let tOff = offset;
+              const tEnd = offset + rdLen;
+              while (tOff < tEnd) {
+                const strLen = msg[tOff++];
+                if (strLen === 0 || tOff + strLen > tEnd) break;
+                const kv = msg.subarray(tOff, tOff + strLen).toString('utf8').trim();
+                tOff += strLen;
+                const eqIdx = kv.indexOf('=');
+                if (eqIdx > 0) {
+                  const rawKey = kv.slice(0, eqIdx).trim().toLowerCase();
+                  const val = kv.slice(eqIdx + 1).trim();
+                  const mappedKey = MDNS_TXT_KEY_MAP[rawKey];
+                  if (mappedKey && val && val.length <= 120 && !list.some(e => e.key === mappedKey)) {
+                    list.push({ source: 'mDNS', ip, key: mappedKey, value: val, observedAt: now });
+                  }
+                }
               }
             } else if (rType === 33 && rdLen > 6) {
               const srvTarget = decodeDnsName(msg, offset + 6).name;
@@ -799,6 +851,80 @@ export async function querySsdp(
       });
     }
   });
+}
+
+/**
+ * Bounded, SSRF-safe UPnP Device Description XML inspector.
+ * Strictly fetches HTTP URLs whose host matches the discovered local IP.
+ */
+function extractXmlTag(xml: string, tag: string): string | undefined {
+  const match = xml.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, 'i'));
+  if (!match) return undefined;
+  const cleaned = match[1]
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned ? cleaned.slice(0, 120) : undefined;
+}
+
+export async function fetchSsdpHardwareDetails(
+  ip: string,
+  locationUrl: string,
+  timeoutMs = 700,
+  signal?: AbortSignal
+): Promise<DiscoveryEvidence[]> {
+  if (!locationUrl || signal?.aborted) return [];
+  let parsed: URL;
+  try {
+    parsed = new URL(locationUrl);
+  } catch {
+    return [];
+  }
+  if (parsed.protocol !== 'http:' || parsed.hostname !== ip) {
+    return [];
+  }
+
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(parsed.toString(), {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'SeefScan/0.2' },
+    });
+    if (!res.ok) return [];
+    const text = (await res.text()).slice(0, 32768);
+    if (!text.includes('<')) return [];
+
+    const now = new Date().toISOString();
+    const out: DiscoveryEvidence[] = [];
+    const manufacturer = extractXmlTag(text, 'manufacturer');
+    const modelName = extractXmlTag(text, 'modelName');
+    const modelNumber = extractXmlTag(text, 'modelNumber');
+    const modelDesc = extractXmlTag(text, 'modelDescription');
+    const serialNumber = extractXmlTag(text, 'serialNumber');
+    const friendlyName = extractXmlTag(text, 'friendlyName');
+
+    if (manufacturer) out.push({ source: 'SSDP', ip, key: 'upnp_manufacturer', value: manufacturer, observedAt: now });
+    if (modelName) out.push({ source: 'SSDP', ip, key: 'upnp_model', value: modelName, observedAt: now });
+    if (modelNumber) out.push({ source: 'SSDP', ip, key: 'upnp_model_number', value: modelNumber, observedAt: now });
+    if (modelDesc) out.push({ source: 'SSDP', ip, key: 'upnp_description', value: modelDesc, observedAt: now });
+    if (serialNumber) out.push({ source: 'SSDP', ip, key: 'upnp_serial', value: serialNumber, observedAt: now });
+    if (friendlyName) out.push({ source: 'SSDP', ip, key: 'upnp_friendly_name', value: friendlyName, observedAt: now });
+
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 /**

@@ -1,5 +1,6 @@
 import dgram from 'node:dgram';
 import type {
+  DiscoveryEvidence,
   SnmpLinkNeighbor,
   SnmpPortMapping,
   SnmpTargetRecord,
@@ -427,7 +428,13 @@ export async function snmpWalk(
 
 // --- MIB OIDs ---
 const OID_SYS_DESCR = '1.3.6.1.2.1.1.1.0';
+const OID_SYS_OBJECT_ID = '1.3.6.1.2.1.1.2.0';
 const OID_SYS_NAME = '1.3.6.1.2.1.1.5.0';
+const OID_HR_DEVICE_DESCR = '1.3.6.1.2.1.25.3.2.1.3.1';
+const OID_PRT_SERIAL = '1.3.6.1.2.1.43.5.1.1.17.1';
+const OID_ENT_SERIAL = '1.3.6.1.2.1.47.1.1.1.1.11.1';
+const OID_ENT_MFG = '1.3.6.1.2.1.47.1.1.1.1.12.1';
+const OID_ENT_MODEL = '1.3.6.1.2.1.47.1.1.1.1.13.1';
 const OID_IF_DESCR = '1.3.6.1.2.1.2.2.1.2';
 const OID_IF_NAME = '1.3.6.1.2.1.31.1.1.1.1';
 const OID_BRIDGE_BASE_IF = '1.3.6.1.2.1.17.1.4.1.2';
@@ -751,3 +758,113 @@ export async function pollSnmpSwitches(
     polledAt: new Date().toISOString(),
   };
 }
+
+const ENTERPRISE_PEN_VENDOR: Record<string, string> = {
+  '9': 'Cisco Systems, Inc.',
+  '11': 'HP Inc. / HPE',
+  '318': 'APC / Schneider Electric',
+  '2011': 'Huawei Technologies',
+  '2636': 'Juniper Networks',
+  '4526': 'Netgear Inc.',
+  '6574': 'Synology Inc.',
+  '11863': 'TP-Link Technologies',
+  '12356': 'Fortinet, Inc.',
+  '14823': 'Aruba Networks (HPE)',
+  '14988': 'MikroTik',
+  '24681': 'QNAP Systems, Inc.',
+  '25506': 'H3C / HPE',
+  '41112': 'Ubiquiti Inc.',
+  '4413': 'Ubiquiti / Broadcom',
+};
+
+export async function probeSnmpDeviceDetails(
+  ip: string,
+  community = 'public',
+  timeoutMs = 450
+): Promise<{
+  make?: string;
+  model?: string;
+  modelNumber?: string;
+  serialNumber?: string;
+  firmware?: string;
+  sysName?: string;
+  evidence: DiscoveryEvidence[];
+} | null> {
+  const vars = await snmpGet(
+    ip,
+    161,
+    community,
+    [
+      OID_SYS_DESCR,
+      OID_SYS_OBJECT_ID,
+      OID_SYS_NAME,
+      OID_HR_DEVICE_DESCR,
+      OID_PRT_SERIAL,
+      OID_ENT_SERIAL,
+      OID_ENT_MFG,
+      OID_ENT_MODEL,
+    ],
+    timeoutMs
+  );
+
+  if (vars.length === 0) return null;
+  const now = new Date().toISOString();
+  const findVal = (oid: string) => {
+    const vb = vars.find(v => v.oid === oid);
+    if (!vb || vb.tag === 0x80 || vb.tag === 0x81 || vb.tag === 0x82) return undefined;
+    const s = vb.stringValue?.trim();
+    return s && s.length > 0 ? s : undefined;
+  };
+
+  const sysDescr = findVal(OID_SYS_DESCR);
+  const sysObjId = findVal(OID_SYS_OBJECT_ID);
+  const sysName = findVal(OID_SYS_NAME);
+  const hrDescr = findVal(OID_HR_DEVICE_DESCR);
+  const prtSerial = findVal(OID_PRT_SERIAL);
+  const entSerial = findVal(OID_ENT_SERIAL);
+  const entMfg = findVal(OID_ENT_MFG);
+  const entModel = findVal(OID_ENT_MODEL);
+
+  let penVendor: string | undefined;
+  if (sysObjId) {
+    const penMatch = sysObjId.match(/^1\.3\.6\.1\.4\.1\.(\d+)/);
+    if (penMatch) penVendor = ENTERPRISE_PEN_VENDOR[penMatch[1]];
+  }
+
+  let descrModel: string | undefined;
+  let descrMake = penVendor;
+  if (sysDescr) {
+    if (/mikrotik|routeros/i.test(sysDescr)) {
+      descrMake = descrMake || 'MikroTik';
+      descrModel = sysDescr.replace(/^RouterOS\s+/i, '').slice(0, 80);
+    } else if (/cisco/i.test(sysDescr)) {
+      descrMake = descrMake || 'Cisco Systems, Inc.';
+    } else if (/ubiquiti|unifi|edgeos/i.test(sysDescr)) {
+      descrMake = descrMake || 'Ubiquiti Inc.';
+    } else if (/synology/i.test(sysDescr)) {
+      descrMake = descrMake || 'Synology Inc.';
+    } else if (/hp\b|hewlett/i.test(sysDescr)) {
+      descrMake = descrMake || 'HP Inc.';
+    } else if (/brother/i.test(sysDescr)) {
+      descrMake = descrMake || 'Brother Industries, Ltd.';
+    } else if (/epson/i.test(sysDescr)) {
+      descrMake = descrMake || 'Seiko Epson Corporation';
+    } else if (/apc/i.test(sysDescr)) {
+      descrMake = descrMake || 'APC / Schneider Electric';
+    }
+  }
+
+  const make = entMfg || descrMake;
+  const model = entModel || hrDescr || descrModel;
+  const serialNumber = entSerial || prtSerial;
+  const firmware = sysDescr ? sysDescr.slice(0, 120) : undefined;
+
+  const evidence: DiscoveryEvidence[] = [];
+  if (sysDescr) evidence.push({ source: 'SNMP', ip, key: 'sysDescr', value: sysDescr.slice(0, 120), observedAt: now });
+  if (make) evidence.push({ source: 'SNMP', ip, key: 'snmp_make', value: make, observedAt: now });
+  if (model) evidence.push({ source: 'SNMP', ip, key: 'snmp_model', value: model, observedAt: now });
+  if (serialNumber) evidence.push({ source: 'SNMP', ip, key: 'snmp_serial', value: serialNumber, observedAt: now });
+
+  return { make, model, serialNumber, firmware, sysName, evidence };
+}
+

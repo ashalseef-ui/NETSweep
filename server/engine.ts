@@ -20,6 +20,7 @@ import {
   discoverWanIpStun,
   enumerateLocalSliceCidr,
   enumerateScanTargets,
+  fetchSsdpHardwareDetails,
   inspectHostNetwork,
   pingHostLive,
   queryMdns,
@@ -34,8 +35,9 @@ import { isRandomizedMac, lookupVendor } from './oui.ts';
 import { buildAutoSubnets, enumerateCidrTargets, ipMatchesCidr, parseCidr } from './subnets.ts';
 import { collectLiveNeighbors } from './neighbors.ts';
 import { grabServiceBanners } from './banners.ts';
-import { pollSnmpSwitches } from './snmp.ts';
+import { pollSnmpSwitches, probeSnmpDeviceDetails } from './snmp.ts';
 import { detectNmapCapability, runNmapWorkerScan, type NmapHostResult } from './nmap.ts';
+import { inspectLocalHardware, synthesizeHardwareDetails } from './hardware.ts';
 
 /** Easy-to-adjust concurrency limits (64 concurrent sweep workers, no added delay) */
 export const SWEEP_WORKER_CONCURRENCY = 64;
@@ -794,46 +796,92 @@ export class NetworkEngine {
 
         evidence.push(...nbnsEv);
 
-        // Agentless TLS / HTTP / SSH / FTP / RTSP banner grabbing on discovered open ports
+        // Agentless multi-protocol hardware & banner enrichment (UPnP XML + SNMP MIB + HTTP/TLS/SSH banners)
         let openServices = rawServices;
         let osHint = nmapInfo?.osHint;
-        let modelHint: string | undefined;
+        let bannerMake: string | undefined;
+        let bannerModel: string | undefined;
+        let bannerModelNumber: string | undefined;
+        let bannerFirmware: string | undefined;
         let bannerTypeHint: DeviceType | undefined;
+        let snmpDetails: Awaited<ReturnType<typeof probeSnmpDeviceDetails>> = null;
 
-        if (job.snapshot.type === 'full' && rawServices.length > 0 && !job.cancelled) {
-          const bannerRes = await grabServiceBanners(ip, rawServices, job.abortController.signal);
-          openServices = bannerRes.services;
-          evidence.push(...bannerRes.evidence);
-          if (!osHint && bannerRes.osHint) osHint = bannerRes.osHint;
-          if (bannerRes.modelHint) modelHint = bannerRes.modelHint;
-          if (bannerRes.deviceTypeHint) bannerTypeHint = bannerRes.deviceTypeHint;
+        if (job.snapshot.type === 'full' && !job.cancelled) {
+          const ssdpLoc = evidence.find(e => e.source === 'SSDP' && e.key === 'location')?.value;
+          const [bannerRes, ssdpXmlEv, snmpRes] = await Promise.all([
+            rawServices.length > 0
+              ? grabServiceBanners(ip, rawServices, job.abortController.signal)
+              : Promise.resolve(null),
+            ssdpLoc && isDirectlyAttached
+              ? fetchSsdpHardwareDetails(ip, ssdpLoc, 700, job.abortController.signal)
+              : Promise.resolve([]),
+            !isSelf ? probeSnmpDeviceDetails(ip, 'public', 400) : Promise.resolve(null),
+          ]);
+
+          if (bannerRes) {
+            openServices = bannerRes.services;
+            evidence.push(...bannerRes.evidence);
+            if (!osHint && bannerRes.osHint) osHint = bannerRes.osHint;
+            bannerMake = bannerRes.makeHint;
+            bannerModel = bannerRes.modelHint;
+            bannerModelNumber = bannerRes.modelNumberHint;
+            bannerFirmware = bannerRes.firmwareHint;
+            if (bannerRes.deviceTypeHint) bannerTypeHint = bannerRes.deviceTypeHint;
+          }
+          if (ssdpXmlEv.length > 0) {
+            evidence.push(...ssdpXmlEv);
+          }
+          if (snmpRes) {
+            snmpDetails = snmpRes;
+            evidence.push(...snmpRes.evidence);
+          }
         }
 
         const mdnsHost = evidence.find(e => e.source === 'mDNS' && e.key === 'hostname')?.value;
         const nbnsHost = evidence.find(e => e.source === 'NBNS' && e.key === 'hostname')?.value;
-        const hostname = mdnsHost || nbnsHost || nmapInfo?.hostname || rdns || '';
+        const ssdpName = evidence.find(e => e.source === 'SSDP' && e.key === 'upnp_friendly_name')?.value;
+        const hostname = mdnsHost || nbnsHost || nmapInfo?.hostname || snmpDetails?.sysName || rdns || '';
+
+        const localHw = isSelf ? inspectLocalHardware() : undefined;
+        const hwSynth = synthesizeHardwareDetails({
+          ouiVendor: vendor,
+          hostname: hostname || ssdpName,
+          evidence,
+          bannerMake,
+          bannerModel,
+          bannerModelNumber,
+          bannerFirmware,
+          bannerOs: osHint,
+          nmapOs: nmapInfo?.osHint,
+          snmpDetails: snmpDetails || undefined,
+          localHardware: localHw,
+        });
+
+        const resolvedVendor = hwSynth.vendor;
 
         const displayName = isSelf
           ? `${os.hostname()} (This Device)`
           : hostname
           ? hostname.replace(/\.local$/i, '')
+          : ssdpName
+          ? ssdpName
           : isDirectlyAttached && netInfo.gateway && ip === netInfo.gateway
           ? `Gateway (${ip})`
-          : vendor !== 'Unknown Vendor' && vendor !== 'Private / Randomized MAC'
-          ? `${vendor.split(/[ ,]/)[0]} (${ip.split('.').pop()})`
+          : resolvedVendor !== 'Unknown Vendor' && resolvedVendor !== 'Private / Randomized MAC'
+          ? `${resolvedVendor.split(/[ ,]/)[0]} (${ip.split('.').pop()})`
           : ip;
 
         let inferredType = inferDeviceType(
           ip,
           isDirectlyAttached ? netInfo.gateway : '',
           netInfo.localIp,
-          vendor,
-          hostname,
+          resolvedVendor,
+          hostname || ssdpName || '',
           evidence,
           openServices
         );
-        if (inferredType === 'Unknown' && bannerTypeHint) {
-          inferredType = bannerTypeHint;
+        if (inferredType === 'Unknown' && (hwSynth.modelTypeHint || bannerTypeHint)) {
+          inferredType = hwSynth.modelTypeHint || bannerTypeHint!;
         }
 
         const matchingSubnet =
@@ -855,13 +903,21 @@ export class NetworkEngine {
           ? `${latencyMs}ms`
           : 'ARP';
 
+        const autoAsset =
+          hwSynth.hardware?.model || hwSynth.hardware?.serialNumber
+            ? {
+                model: hwSynth.hardware.model,
+                serialNumber: hwSynth.hardware.serialNumber,
+              }
+            : undefined;
+
         discoveredDevices.push({
           id: stableId,
           name: displayName,
           hostname: hostname || ip,
           ip,
           mac,
-          vendor,
+          vendor: resolvedVendor,
           type: inferredType,
           status: 'online',
           isRandomizedMac: randomized,
@@ -871,11 +927,12 @@ export class NetworkEngine {
           firstSeen: now,
           lastSeen: now,
           latencyMs,
-          os: isSelf ? `${os.type()} ${os.release()}` : osHint,
+          os: hwSynth.os,
           subnetId: matchingSubnet?.id,
           subnetCidr: matchingSubnet?.cidr || scopeCidrs[0] || netInfo.subnet,
           vlanId: matchingSubnet?.vlanId,
-          asset: modelHint ? { model: modelHint } : undefined,
+          hardware: hwSynth.hardware,
+          asset: autoAsset,
           services: openServices,
           evidence,
           history: [
@@ -967,14 +1024,40 @@ export class NetworkEngine {
     const dev = this.store.getDevice(id);
     if (!dev) throw new Error(`Device ${id} not found`);
     if (dev.status === 'offline') return [];
-    const rawServices = await scanTcpPortsLive(dev.ip, PORT_SCAN_CONCURRENCY);
+    const ssdpLoc = (dev.evidence || []).find(e => e.source === 'SSDP' && e.key === 'location')?.value;
+    const [rawServices, ssdpXmlEv, snmpRes] = await Promise.all([
+      scanTcpPortsLive(dev.ip, PORT_SCAN_CONCURRENCY),
+      ssdpLoc && !dev.isRouted ? fetchSsdpHardwareDetails(dev.ip, ssdpLoc, 700) : Promise.resolve([]),
+      !dev.isLocalHost ? probeSnmpDeviceDetails(dev.ip, 'public', 450) : Promise.resolve(null),
+    ]);
     const bannerRes = await grabServiceBanners(dev.ip, rawServices);
+    const extraEvidence: DiscoveryEvidence[] = [
+      ...bannerRes.evidence,
+      ...ssdpXmlEv,
+      ...(snmpRes?.evidence || []),
+    ];
+    const combinedEvidence = [...extraEvidence, ...(dev.evidence || [])];
+    const hwSynth = synthesizeHardwareDetails({
+      ouiVendor: dev.vendor,
+      hostname: dev.hostname,
+      evidence: combinedEvidence,
+      bannerMake: bannerRes.makeHint,
+      bannerModel: bannerRes.modelHint,
+      bannerModelNumber: bannerRes.modelNumberHint,
+      bannerFirmware: bannerRes.firmwareHint,
+      bannerOs: bannerRes.osHint,
+      snmpDetails: snmpRes || undefined,
+      localHardware: dev.isLocalHost ? inspectLocalHardware() : undefined,
+    });
+
     this.store.updateDeviceServices(
       id,
       bannerRes.services,
-      bannerRes.evidence,
-      bannerRes.osHint,
-      bannerRes.modelHint
+      extraEvidence,
+      hwSynth.os || bannerRes.osHint,
+      hwSynth.hardware?.model || bannerRes.modelHint,
+      hwSynth.hardware,
+      hwSynth.vendor
     );
     return bannerRes.services;
   }

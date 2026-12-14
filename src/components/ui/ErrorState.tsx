@@ -27,7 +27,7 @@ export const ErrorState: React.FC<ErrorStateProps> = ({ message, onRetry }) => {
         Unable to inspect local network
       </h3>
       <p className="text-xs text-neutral-600 dark:text-neutral-400 mb-4 leading-relaxed">
-        {message || 'NetWatch could not access the selected network interface or query the local ARP tables.'}
+        {message || 'SeefScan could not access the selected network interface or query the local ARP tables.'}
       </p>
 
       <div className="w-full text-left bg-neutral-100 dark:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-700/80 rounded-md p-3 text-xs text-neutral-600 dark:text-neutral-400 mb-6">
