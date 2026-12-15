@@ -10,6 +10,8 @@ import type {
   NetworkInfo,
   SnmpPollSnapshot,
   SnmpTargetRecord,
+  SoftwareAuditRequest,
+  SoftwareInventoryReport,
   SubnetRecord,
   WireDevice,
   WireScanResult,
@@ -40,6 +42,7 @@ import { detectNmapCapability, runNmapWorkerScan, type NmapHostResult } from './
 import { inspectLocalHardware, synthesizeHardwareDetails } from './hardware.ts';
 import { probeCameraDeviceDetails } from './camera.ts';
 import { inspectSmbFingerprint } from './smb.ts';
+import { runDeviceSoftwareAudit } from './softwareAudit.ts';
 
 /** Easy-to-adjust concurrency limits (64 concurrent sweep workers, no added delay) */
 export const SWEEP_WORKER_CONCURRENCY = 64;
@@ -1075,6 +1078,26 @@ export class NetworkEngine {
       hwSynth.vendor
     );
     return bannerRes.services;
+  }
+
+  public async auditDeviceSoftware(
+    id: string,
+    request: SoftwareAuditRequest
+  ): Promise<{ device: WireDevice; report: SoftwareInventoryReport }> {
+    const dev = this.store.getDevice(id);
+    if (!dev) {
+      throw new Error(`Device ${id} not found`);
+    }
+    const effectiveReq: SoftwareAuditRequest =
+      dev.isLocalHost && request.protocol === 'local'
+        ? { protocol: 'local' }
+        : request;
+    const report = await runDeviceSoftwareAudit(dev.ip, effectiveReq);
+    const updated = this.store.updateDeviceSoftwareInventory(id, report);
+    return {
+      device: updated || { ...dev, softwareInventory: report },
+      report,
+    };
   }
 
   public getHistory(id: string): DeviceEvent[] {

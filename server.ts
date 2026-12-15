@@ -7,7 +7,7 @@ import { DATA_DIR, LedgerStore } from './server/store.ts';
 import { NetworkEngine } from './server/engine.ts';
 import { openFolderInOS } from './server/netenv.ts';
 import { devicesToCsv } from './server/assets.ts';
-import type { DevicePatch, Settings } from './server/types.ts';
+import type { DevicePatch, Settings, SoftwareAuditRequest } from './server/types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3000;
@@ -76,6 +76,31 @@ async function bootstrap() {
       res.json(svcs);
     } catch (err) {
       res.status(404).json({ error: { code: 'not_found', message: err instanceof Error ? err.message : 'Device not found' } });
+    }
+  });
+
+  app.post('/v1/devices/:id/software-audit', async (req, res) => {
+    const body = (req.body || {}) as Partial<SoftwareAuditRequest>;
+    const protocol = body.protocol;
+    if (protocol !== 'ssh' && protocol !== 'winrm' && protocol !== 'wmi' && protocol !== 'local') {
+      return res.status(400).json({
+        error: { code: 'invalid_argument', message: 'protocol must be ssh, winrm, wmi, or local' },
+      });
+    }
+    try {
+      const result = await engine.auditDeviceSoftware(req.params.id, {
+        protocol,
+        port: typeof body.port === 'number' ? body.port : undefined,
+        username: typeof body.username === 'string' ? body.username : undefined,
+        password: typeof body.password === 'string' ? body.password : undefined,
+        privateKey: typeof body.privateKey === 'string' ? body.privateKey : undefined,
+        useTls: typeof body.useTls === 'boolean' ? body.useTls : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Software audit failed';
+      const status = msg.includes('not found') ? 404 : 400;
+      res.status(status).json({ error: { code: status === 404 ? 'not_found' : 'audit_failed', message: msg } });
     }
   });
 

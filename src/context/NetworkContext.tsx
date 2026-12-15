@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { Device, DeviceService } from '../types/device';
+import { Device, DeviceService, SoftwareAuditRequest, SoftwareInventoryReport } from '../types/device';
 import { NetworkInfo, ScanResult } from '../types/network';
 import { NetworkEvent } from '../types/events';
 import { CreateSubnetInput, SubnetRecord, UpdateSubnetInput } from '../types/subnet';
@@ -68,6 +68,8 @@ interface NetworkContextType {
   pingDevice: (ip: string) => Promise<{ success: boolean; latencyMs: number }>;
   wakeOnLan: (mac: string) => Promise<{ success: boolean; message: string }>;
   scanDevicePorts: (id: string) => Promise<DeviceService[]>;
+  auditDeviceSoftware: (id: string, request: SoftwareAuditRequest) => Promise<SoftwareInventoryReport>;
+  clearHistory: () => Promise<void>;
   clearError: () => void;
 }
 
@@ -373,6 +375,26 @@ export const NetworkProvider: React.FC<{
     [service]
   );
 
+  const auditDeviceSoftware = useCallback(
+    async (id: string, request: SoftwareAuditRequest) => {
+      if (!service.auditDeviceSoftware) {
+        throw new Error('Software inventory auditing is not available in this mode.');
+      }
+      const res = await service.auditDeviceSoftware(id, request);
+      setDevices(prev => prev.map(d => (d.id === id ? res.device : d)));
+      await syncPostScan();
+      return res.report;
+    },
+    [service, syncPostScan]
+  );
+
+  const clearHistory = useCallback(async () => {
+    if (service.clearHistory) {
+      await service.clearHistory();
+    }
+    await syncPostScan();
+  }, [service, syncPostScan]);
+
   const clearError = useCallback(() => {
     setError(null);
     loadData();
@@ -419,6 +441,8 @@ export const NetworkProvider: React.FC<{
         pingDevice,
         wakeOnLan,
         scanDevicePorts,
+        auditDeviceSoftware,
+        clearHistory,
         clearError
       }}
     >
