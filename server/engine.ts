@@ -48,6 +48,7 @@ import { runDeviceSoftwareAudit } from './softwareAudit.ts';
 export const SWEEP_WORKER_CONCURRENCY = 64;
 export const ENRICHMENT_HOST_CONCURRENCY = 32;
 export { PORT_SCAN_CONCURRENCY };
+const MAX_RETAINED_SCAN_JOBS = 100;
 
 export interface ScanSnapshot {
   scanId: string;
@@ -413,6 +414,12 @@ export class NetworkEngine {
       if (existing && !existing.snapshot.done) {
         return { scanId: this.activeScanId, alreadyRunning: true };
       }
+    }
+
+    while (this.scans.size >= MAX_RETAINED_SCAN_JOBS) {
+      const oldestCompletedId = Array.from(this.scans).find(([, scan]) => scan.snapshot.done)?.[0];
+      if (!oldestCompletedId) break;
+      this.scans.delete(oldestCompletedId);
     }
 
     const scanId = `scan-${Date.now()}`;
@@ -811,7 +818,6 @@ export class NetworkEngine {
         let bannerTypeHint: DeviceType | undefined;
         let snmpDetails: Awaited<ReturnType<typeof probeSnmpDeviceDetails>> = null;
         let cameraDetails: Awaited<ReturnType<typeof probeCameraDeviceDetails>> | null = null;
-        let smbDetails: Awaited<ReturnType<typeof inspectSmbFingerprint>> | null = null;
 
         if (job.snapshot.type === 'full' && !job.cancelled) {
           const ssdpLoc = evidence.find(e => e.source === 'SSDP' && e.key === 'location')?.value;
@@ -849,7 +855,6 @@ export class NetworkEngine {
             evidence.push(...cameraRes.evidence);
           }
           if (smbRes) {
-            smbDetails = smbRes;
             evidence.push(...smbRes.evidence);
           }
         }
@@ -976,16 +981,19 @@ export class NetworkEngine {
     const durationMs = Date.now() - startedAt;
     const finishedAt = new Date().toISOString();
 
-    for (const sub of resolvedSubnets) {
-      if (sub.source === 'custom') {
-        this.store.updateCustomSubnet(sub.id, { lastScannedAt: finishedAt });
-      } else {
-        this.autoScanTimestamps.set(sub.id, finishedAt);
+    const cancelled = job.cancelled;
+    if (!cancelled) {
+      for (const sub of resolvedSubnets) {
+        if (sub.source === 'custom') {
+          this.store.updateCustomSubnet(sub.id, { lastScannedAt: finishedAt });
+        } else {
+          this.autoScanTimestamps.set(sub.id, finishedAt);
+        }
       }
-    }
-    if (resolvedSubnets.length === 0) {
-      const primarySub = allSubnets.find(s => s.cidr === netInfo.subnet || ipMatchesCidr(netInfo.localIp, s.cidr));
-      if (primarySub) this.autoScanTimestamps.set(primarySub.id, finishedAt);
+      if (resolvedSubnets.length === 0) {
+        const primarySub = allSubnets.find(s => s.cidr === netInfo.subnet || ipMatchesCidr(netInfo.localIp, s.cidr));
+        if (primarySub) this.autoScanTimestamps.set(primarySub.id, finishedAt);
+      }
     }
 
     const targetLabel =
@@ -993,38 +1001,40 @@ export class NetworkEngine {
         ? `${resolvedSubnets.length} enabled subnets`
         : resolvedSubnets[0]?.cidr || scopeCidrs[0] || netInfo.subnet;
 
-    this.store.incrementScanCount();
+    if (!cancelled) this.store.incrementScanCount();
     this.store.addEvent({
       id: `evt-scan-${Date.now()}`,
       timestamp: finishedAt,
       type: 'scan',
-      title: `${job.snapshot.type === 'quick' ? 'Quick' : 'Full'} live scan completed`,
-      details: `${total} addresses surveyed on ${targetLabel} · ${discoveredDevices.length} hosts responding`,
+      title: cancelled
+        ? 'scan cancelled'
+        : `${job.snapshot.type === 'quick' ? 'Quick' : 'Full'} live scan completed`,
+      details: `${cancelled ? scanned : total}/${total} addresses surveyed on ${targetLabel} · ${discoveredDevices.length} hosts responding`,
     });
 
     const result: WireScanResult = {
       scanId: job.snapshot.scanId,
       type: job.snapshot.type,
       target: targetLabel,
-      scannedAddresses: total,
+      scannedAddresses: cancelled ? scanned : total,
       totalAddresses: total,
       devicesFound: discoveredDevices.length,
       newDevices: newCount,
       errors: 0,
       durationMs,
       timestamp: finishedAt,
-      cancelled: false,
+      cancelled,
     };
 
     if (this.activeScanId === job.snapshot.scanId) {
       this.activeScanId = null;
     }
     job.update({
-      progress: 100,
-      scanned: total,
+      progress: cancelled ? Math.round((scanned / Math.max(1, total)) * 100) : 100,
+      scanned: cancelled ? scanned : total,
       found: discoveredDevices.length,
       done: true,
-      cancelled: false,
+      cancelled,
       result,
     });
   }

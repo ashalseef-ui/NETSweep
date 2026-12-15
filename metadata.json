@@ -1,6 +1,5 @@
 {
-  "name": "NETWATCH - Local Network Intelligence",
+  "name": "SeefScan - Local Network Intelligence",
   "description": "Local-first network intelligence, multi-protocol LAN discovery, device inventory, diagnostics, and event history.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "requestFramePermissions": []
 }

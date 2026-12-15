@@ -49,14 +49,14 @@ export const PORT_SCAN_CONCURRENCY = 8;
 
 /**
  * Returns the exact CIDR slice scanned by `enumerateScanTargets`.
- * Preserves interfaces with prefix longer than /24 (e.g. /25-/32) except /32
+ * Preserves interfaces with prefix longer than /24 (e.g. /25-/31) except /32
  * host routes, and scopes shorter prefixes (e.g. /16 or /20) to the host's local /24.
  */
 export function enumerateLocalSliceCidr(localIp: string, netmask: string): string {
   const prefix = netmaskToPrefix(netmask);
   const ipInt = ipToInt(localIp);
   if (!ipInt) return `${localIp}/24`;
-  if (prefix >= 24 && prefix <= 30) {
+  if (prefix >= 24 && prefix <= 31) {
     const maskInt = ipToInt(netmask);
     const netInt = (ipInt & maskInt) >>> 0;
     return `${intToIp(netInt)}/${prefix}`;
@@ -67,7 +67,7 @@ export function enumerateLocalSliceCidr(localIp: string, netmask: string): strin
 
 /**
  * Returns usable IPv4 target addresses for scanning.
- * Preserves interfaces with prefix longer than /24 (e.g. /25-/30);
+ * Preserves interfaces with prefix longer than /24 (e.g. /25-/31);
  * if the subnet prefix is shorter than /24 (e.g. /16 or /20) or /32,
  * scopes the scan to the host's local /24 slice so sweeps complete rapidly.
  */
@@ -75,6 +75,11 @@ export function enumerateScanTargets(localIp: string, netmask: string): string[]
   const prefix = netmaskToPrefix(netmask);
   const ipInt = ipToInt(localIp);
   if (!ipInt) return [];
+
+  if (prefix === 31) {
+    const netInt = (ipInt & ipToInt(netmask)) >>> 0;
+    return [intToIp(netInt), intToIp(netInt + 1)];
+  }
 
   if (prefix >= 24 && prefix <= 30) {
     const maskInt = ipToInt(netmask);
@@ -288,7 +293,8 @@ export async function inspectHostNetwork(): Promise<DetectedHostNetwork> {
   const broadcast = primary?.broadcast || '';
   const gateway = primary?.item.gateway || gatewayHint || '';
   const prefix = netmaskToPrefix(netmask);
-  const totalAddresses = prefix >= 24 && prefix <= 30 ? Math.max(0, Math.pow(2, 32 - prefix) - 2) : 254;
+  const totalAddresses =
+    prefix === 31 ? 2 : prefix >= 24 && prefix <= 30 ? Math.max(0, Math.pow(2, 32 - prefix) - 2) : 254;
 
   let hostDns: string[] = [];
   try {
@@ -887,6 +893,7 @@ export async function fetchSsdpHardwareDetails(
   if (parsed.protocol !== 'http:' || parsed.hostname !== ip) {
     return [];
   }
+  if (parsed.username || parsed.password) return [];
 
   const controller = new AbortController();
   const onAbort = () => controller.abort();
@@ -897,9 +904,39 @@ export async function fetchSsdpHardwareDetails(
     const res = await fetch(parsed.toString(), {
       signal: controller.signal,
       headers: { 'User-Agent': 'SeefScan/0.2' },
+      redirect: 'error',
     });
-    if (!res.ok) return [];
-    const text = (await res.text()).slice(0, 32768);
+    if (!res.ok) {
+      await res.body?.cancel();
+      return [];
+    }
+    const contentLength = Number(res.headers.get('content-length'));
+    if (Number.isFinite(contentLength) && contentLength > 32768) {
+      await res.body?.cancel();
+      return [];
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) return [];
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 32768) {
+        await reader.cancel();
+        return [];
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    const text = new TextDecoder().decode(bytes);
     if (!text.includes('<')) return [];
 
     const now = new Date().toISOString();
