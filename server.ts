@@ -1,4 +1,5 @@
 import express from 'express';
+import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -8,13 +9,30 @@ import { NetworkEngine } from './server/engine.ts';
 import { openFolderInOS } from './server/netenv.ts';
 import { devicesToCsv } from './server/assets.ts';
 import type { DevicePatch, Settings, SoftwareAuditRequest } from './server/types.ts';
+import { hasValidBearerToken, isLoopbackHost, validateRemoteAccess } from './server/auth.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const envFile = path.resolve('.env');
+if (fs.existsSync(envFile)) {
+  process.loadEnvFile(envFile);
+}
+
 const PORT = 3000;
-const HOST = '0.0.0.0';
+const HOST = process.env.SEEFSCAN_HOST || '127.0.0.1';
+const API_TOKEN = process.env.SEEFSCAN_API_TOKEN;
+const REQUIRE_API_TOKEN = !isLoopbackHost(HOST);
+
+validateRemoteAccess(HOST, API_TOKEN);
 
 async function bootstrap() {
   const app = express();
+  app.use('/v1', (req, res, next) => {
+    if (!REQUIRE_API_TOKEN || hasValidBearerToken(req.get('authorization'), API_TOKEN || '')) {
+      return next();
+    }
+    res.setHeader('WWW-Authenticate', 'Bearer');
+    res.status(401).json({ error: { code: 'unauthorized', message: 'A valid bearer token is required.' } });
+  });
   app.use(express.json());
 
   const store = new LedgerStore();
@@ -336,15 +354,15 @@ async function bootstrap() {
       job.off('change', onChange);
     };
 
-    req.on('close', cleanup);
+    res.once('close', cleanup);
     job.on('change', onChange);
     emitSnapshot();
   });
 
   app.post('/v1/ping', async (req, res) => {
     const { ip } = (req.body || {}) as { ip?: string };
-    if (!ip) {
-      return res.status(400).json({ error: { code: 'invalid_argument', message: 'ip is required' } });
+    if (!ip || !net.isIP(ip)) {
+      return res.status(400).json({ error: { code: 'invalid_argument', message: 'A valid IP address is required.' } });
     }
     const result = await engine.ping(ip);
     res.json(result);
