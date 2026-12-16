@@ -10,8 +10,7 @@ import {
   Moon,
   Menu,
   Palette,
-  Search,
-  Trash2
+  Search
 } from 'lucide-react';
 
 interface TopBarProps {
@@ -28,8 +27,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onToggleMobileMenu, onOpenComman
     scanProgress,
     startScan,
     refresh,
-    navigateTo,
-    clearHistory
+    navigateTo
   } = useNetwork();
   const { theme, toggleTheme, activeTheme } = useTheme();
 
@@ -157,41 +155,26 @@ export const TopBar: React.FC<TopBarProps> = ({ onToggleMobileMenu, onOpenComman
         </button>
 
         {activePage !== 'scanner' && (
-          <div className="flex items-center gap-2">
+          isScanning ? (
             <button
-              onClick={async () => {
-                if (window.confirm('Are you sure you want to clear all event history and activity logs?')) {
-                  await clearHistory();
-                }
-              }}
-              className="px-3 py-1.5 text-neutral-700 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-[var(--nw-radius)] border border-neutral-200 dark:border-neutral-700 text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              title="Clear all event history and activity logs"
+              onClick={() => navigateTo('scanner')}
+              className="px-3.5 py-1.5 text-white text-xs font-semibold rounded-[var(--nw-radius)] transition-colors shadow-xs flex items-center gap-2 nw-accent-bg whitespace-nowrap shrink-0"
             >
-              <Trash2 className="w-3.5 h-3.5 text-red-500" />
-              <span>Clear History</span>
+              <RotateCw className="w-3.5 h-3.5 animate-spin" />
+              <span>Scanning... {scanProgress.progress}%</span>
             </button>
-
-            {isScanning ? (
-              <button
-                onClick={() => navigateTo('scanner')}
-                className="px-3.5 py-1.5 text-white text-xs font-semibold rounded-[var(--nw-radius)] transition-colors shadow-xs flex items-center gap-2 nw-accent-bg whitespace-nowrap shrink-0"
-              >
-                <RotateCw className="w-3.5 h-3.5 animate-spin" />
-                <span>Scanning... {scanProgress.progress}%</span>
-              </button>
-            ) : (
-              <button
-                onClick={() => {
-                  navigateTo('scanner');
-                  startScan('quick');
-                }}
-                className="px-3.5 py-1.5 text-white text-xs font-semibold rounded-[var(--nw-radius)] transition-opacity hover:opacity-90 shadow-xs flex items-center gap-2 nw-accent-bg whitespace-nowrap shrink-0"
-              >
-                <Radar className="w-3.5 h-3.5" />
-                <span>Scan</span>
-              </button>
-            )}
-          </div>
+          ) : (
+            <button
+              onClick={() => {
+                navigateTo('scanner');
+                startScan('quick');
+              }}
+              className="px-3.5 py-1.5 text-white text-xs font-semibold rounded-[var(--nw-radius)] transition-opacity hover:opacity-90 shadow-xs flex items-center gap-2 nw-accent-bg whitespace-nowrap shrink-0"
+            >
+              <Radar className="w-3.5 h-3.5" />
+              <span>Scan</span>
+            </button>
+          )
         )}
       </div>
     </div>

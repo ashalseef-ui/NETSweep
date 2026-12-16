@@ -1,5 +1,4 @@
 import express from 'express';
-import net from 'node:net';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -8,31 +7,14 @@ import { DATA_DIR, LedgerStore } from './server/store.ts';
 import { NetworkEngine } from './server/engine.ts';
 import { openFolderInOS } from './server/netenv.ts';
 import { devicesToCsv } from './server/assets.ts';
-import type { DevicePatch, Settings, SoftwareAuditRequest } from './server/types.ts';
-import { hasValidBearerToken, isLoopbackHost, validateRemoteAccess } from './server/auth.ts';
+import type { DevicePatch, Settings } from './server/types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const envFile = path.resolve('.env');
-if (fs.existsSync(envFile)) {
-  process.loadEnvFile(envFile);
-}
-
 const PORT = 3000;
-const HOST = process.env.SEEFSCAN_HOST || '127.0.0.1';
-const API_TOKEN = process.env.SEEFSCAN_API_TOKEN;
-const REQUIRE_API_TOKEN = !isLoopbackHost(HOST);
-
-validateRemoteAccess(HOST, API_TOKEN);
+const HOST = '0.0.0.0';
 
 async function bootstrap() {
   const app = express();
-  app.use('/v1', (req, res, next) => {
-    if (!REQUIRE_API_TOKEN || hasValidBearerToken(req.get('authorization'), API_TOKEN || '')) {
-      return next();
-    }
-    res.setHeader('WWW-Authenticate', 'Bearer');
-    res.status(401).json({ error: { code: 'unauthorized', message: 'A valid bearer token is required.' } });
-  });
   app.use(express.json());
 
   const store = new LedgerStore();
@@ -94,31 +76,6 @@ async function bootstrap() {
       res.json(svcs);
     } catch (err) {
       res.status(404).json({ error: { code: 'not_found', message: err instanceof Error ? err.message : 'Device not found' } });
-    }
-  });
-
-  app.post('/v1/devices/:id/software-audit', async (req, res) => {
-    const body = (req.body || {}) as Partial<SoftwareAuditRequest>;
-    const protocol = body.protocol;
-    if (protocol !== 'ssh' && protocol !== 'winrm' && protocol !== 'wmi' && protocol !== 'local') {
-      return res.status(400).json({
-        error: { code: 'invalid_argument', message: 'protocol must be ssh, winrm, wmi, or local' },
-      });
-    }
-    try {
-      const result = await engine.auditDeviceSoftware(req.params.id, {
-        protocol,
-        port: typeof body.port === 'number' ? body.port : undefined,
-        username: typeof body.username === 'string' ? body.username : undefined,
-        password: typeof body.password === 'string' ? body.password : undefined,
-        privateKey: typeof body.privateKey === 'string' ? body.privateKey : undefined,
-        useTls: typeof body.useTls === 'boolean' ? body.useTls : undefined,
-      });
-      res.json(result);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Software audit failed';
-      const status = msg.includes('not found') ? 404 : 400;
-      res.status(status).json({ error: { code: status === 404 ? 'not_found' : 'audit_failed', message: msg } });
     }
   });
 
@@ -354,15 +311,15 @@ async function bootstrap() {
       job.off('change', onChange);
     };
 
-    res.once('close', cleanup);
+    req.on('close', cleanup);
     job.on('change', onChange);
     emitSnapshot();
   });
 
   app.post('/v1/ping', async (req, res) => {
     const { ip } = (req.body || {}) as { ip?: string };
-    if (!ip || !net.isIP(ip)) {
-      return res.status(400).json({ error: { code: 'invalid_argument', message: 'A valid IP address is required.' } });
+    if (!ip) {
+      return res.status(400).json({ error: { code: 'invalid_argument', message: 'ip is required' } });
     }
     const result = await engine.ping(ip);
     res.json(result);
@@ -394,6 +351,15 @@ async function bootstrap() {
       return res.status(400).json({
         error: { code: 'invalid_settings', message: 'scanInterval must be one of: 1m, 5m, 15m, 1h, manual' },
       });
+    }
+    const validProfiles = new Set(['edr-safe', 'balanced', 'fast']);
+    if (merged.scanProfile && !validProfiles.has(merged.scanProfile)) {
+      return res.status(400).json({
+        error: { code: 'invalid_settings', message: 'scanProfile must be one of: edr-safe, balanced, fast' },
+      });
+    }
+    if (!merged.scanProfile) {
+      merged.scanProfile = 'edr-safe';
     }
     const saved = store.updateSettings(merged);
     engine.configureScheduler();

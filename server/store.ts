@@ -14,7 +14,6 @@ import type {
   SnmpPollSnapshot,
   SnmpPortMapping,
   SnmpTargetRecord,
-  SoftwareInventoryReport,
   SubnetRecord,
   WireDevice,
   WireEvent,
@@ -71,6 +70,7 @@ export function defaultSettings(): Settings {
   return {
     autoDiscovery: true,
     scanInterval: '5m',
+    scanProfile: 'edr-safe',
     notifyNewDevice: true,
     notifyDeviceOffline: false,
     notifyNetworkChange: true,
@@ -545,40 +545,6 @@ export class LedgerStore {
       hardware: mergedHardware,
       asset: updatedAsset,
     };
-    this.persist();
-    return { ...this.state.devices[idx] };
-  }
-
-  public updateDeviceSoftwareInventory(
-    id: string,
-    report: SoftwareInventoryReport
-  ): WireDevice | undefined {
-    const idx = this.state.devices.findIndex(d => d.id === id);
-    if (idx === -1) return undefined;
-    const prev = this.state.devices[idx];
-    const resolvedOs =
-      report.osName
-        ? `${report.osName}${report.osVersion ? ` ${report.osVersion}` : ''}`
-        : prev.os;
-
-    this.state.devices[idx] = {
-      ...prev,
-      os: resolvedOs || prev.os,
-      softwareInventory: report,
-    };
-
-    this.addEvent({
-      id: `evt-sw-${Date.now()}`,
-      timestamp: report.auditedAt,
-      type: 'asset_updated',
-      title: 'Software inventory audited',
-      deviceName: prev.customAlias || prev.name,
-      deviceId: prev.id,
-      ip: prev.ip,
-      mac: prev.mac,
-      details: `${report.protocol.toUpperCase()} audit: ${report.totalPackages} packages, ${report.pendingUpdatesCount} pending updates (${report.complianceStatus})`,
-    });
-
     this.persist();
     return { ...this.state.devices[idx] };
   }

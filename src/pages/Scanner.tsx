@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNetwork } from '../context/NetworkContext';
+import type { ScanProfile } from '../types/settings';
 import {
   Radar,
   RotateCw,
@@ -10,11 +11,13 @@ import {
   AlertTriangle,
   Info,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  ShieldCheck
 } from 'lucide-react';
 
 export const Scanner: React.FC = () => {
   const {
+    service,
     networkInfo,
     subnets,
     isScanning,
@@ -27,8 +30,29 @@ export const Scanner: React.FC = () => {
 
   const [scanType, setScanType] = useState<'quick' | 'full'>('quick');
   const [scanTarget, setScanTarget] = useState<string>('active');
+  const [scanProfile, setScanProfile] = useState<ScanProfile>('edr-safe');
   const [isCancelling, setIsCancelling] = useState(false);
   const [showDocs, setShowDocs] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    service.getSettings?.().then(s => {
+      if (mounted && s?.scanProfile) setScanProfile(s.scanProfile);
+    }).catch(() => {});
+    return () => { mounted = false; };
+  }, [service]);
+
+  const handleProfileChange = async (next: ScanProfile) => {
+    setScanProfile(next);
+    try {
+      await service.updateSettings?.({ scanProfile: next });
+    } catch {
+      // ignore
+    }
+  };
+
+  const workerCount = scanProfile === 'edr-safe' ? 8 : scanProfile === 'balanced' ? 16 : 64;
+  const profileLabel = scanProfile === 'edr-safe' ? 'EDR-Safe (8 workers, paced)' : scanProfile === 'balanced' ? 'Balanced (16 workers)' : 'Fast (64 workers)';
 
   const handleStartScan = () => {
     setIsCancelling(false);
@@ -119,7 +143,11 @@ export const Scanner: React.FC = () => {
                     Quick Discovery (Recommended)
                   </div>
                   <div className="text-neutral-500 text-[11px] mt-0.5 leading-relaxed">
-                    ICMP sweep + ARP cache merge across target subnet (~320 ms probe timeout, TCP fallback on ICMP timeout, 64 concurrent workers, no added delay).
+                    {scanProfile === 'edr-safe'
+                      ? 'Zero-subprocess ARP + HTTP/HTTPS reachability across shuffled targets (8 paced workers, avoids ping.exe & SMB/SSH sweeps).'
+                      : scanProfile === 'balanced'
+                      ? 'Zero-subprocess L2 discovery + ARP cache merge (16 workers, 15ms pacing, shuffled target order).'
+                      : 'ICMP sweep + ARP cache merge across target subnet (~320 ms probe timeout, TCP fallback on ICMP timeout, 64 concurrent workers).'}
                   </div>
                 </div>
               </label>
@@ -144,36 +172,51 @@ export const Scanner: React.FC = () => {
                     Full Discovery &amp; Inspection
                   </div>
                   <div className="text-neutral-500 text-[11px] mt-0.5 leading-relaxed">
-                    Deep fingerprinting with reverse DNS, per-interface mDNS/SSDP and NetBIOS on local subnets, bounded TCP port inspection (32 hosts, 8 ports/host), and TLS/HTTP/SSH banner grabbing.
+                    {scanProfile === 'edr-safe'
+                      ? 'Deep fingerprinting with reverse DNS, mDNS/SSDP, NetBIOS, paced safe service ports (4 hosts, 3 ports/host), and HTTP/TLS/ONVIF/ISAPI banners.'
+                      : 'Deep fingerprinting with reverse DNS, per-interface mDNS/SSDP and NetBIOS on local subnets, bounded TCP port inspection, and TLS/HTTP/SSH banner grabbing.'}
                   </div>
                 </div>
               </label>
             </div>
           </div>
 
-          <div className="pt-2.5 border-t border-neutral-100 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-            <div>
+          <div className="pt-2.5 border-t border-neutral-100 dark:border-neutral-800 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="flex flex-col gap-1">
               <div className="font-semibold text-neutral-800 dark:text-neutral-200">Target Subnet Scope</div>
-              <div className="text-[11px] text-neutral-400">
-                64 concurrent workers, no added delay across your active LAN or configured VLANs
-              </div>
+              <select
+                value={scanTarget}
+                onChange={e => setScanTarget(e.target.value)}
+                disabled={isScanning}
+                className="bg-white dark:bg-neutral-800 text-xs border border-neutral-300 dark:border-neutral-700 rounded px-2.5 py-1.5 text-neutral-800 dark:text-neutral-200 font-mono"
+              >
+                <option value="active">Active Host Subnet ({networkInfo?.subnet || 'Auto'})</option>
+                {subnets.length > 0 && (
+                  <option value="all">All Enabled Subnets ({subnets.filter(s => s.scanEnabled).length})</option>
+                )}
+                {subnets.map(s => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} — {s.cidr}{s.vlanId ? ` (VLAN ${s.vlanId})` : ''}
+                  </option>
+                ))}
+              </select>
             </div>
-            <select
-              value={scanTarget}
-              onChange={e => setScanTarget(e.target.value)}
-              disabled={isScanning}
-              className="bg-white dark:bg-neutral-800 text-xs border border-neutral-300 dark:border-neutral-700 rounded px-2.5 py-1.5 text-neutral-800 dark:text-neutral-200 font-mono"
-            >
-              <option value="active">Active Host Subnet ({networkInfo?.subnet || 'Auto'})</option>
-              {subnets.length > 0 && (
-                <option value="all">All Enabled Subnets ({subnets.filter(s => s.scanEnabled).length})</option>
-              )}
-              {subnets.map(s => (
-                <option key={s.id} value={s.id}>
-                  {s.name} — {s.cidr}{s.vlanId ? ` (VLAN ${s.vlanId})` : ''}
-                </option>
-              ))}
-            </select>
+            <div className="flex flex-col gap-1">
+              <div className="font-semibold text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                <span>EDR / Antivirus Profile</span>
+              </div>
+              <select
+                value={scanProfile}
+                onChange={e => handleProfileChange(e.target.value as ScanProfile)}
+                disabled={isScanning}
+                className="bg-white dark:bg-neutral-800 text-xs border border-neutral-300 dark:border-neutral-700 rounded px-2.5 py-1.5 text-neutral-800 dark:text-neutral-200"
+              >
+                <option value="edr-safe">EDR-Safe Low Noise (Recommended)</option>
+                <option value="balanced">Balanced (Moderate Speed)</option>
+                <option value="fast">Fast (Aggressive / Legacy)</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -189,7 +232,7 @@ export const Scanner: React.FC = () => {
                   Scanning network...
                 </h3>
                 <p className="text-xs font-mono text-neutral-500">
-                  Target: {scanTarget === 'active' ? (networkInfo?.subnet || 'Active subnet') : scanTarget} · 64 concurrent workers, no added delay
+                  Target: {scanTarget === 'active' ? (networkInfo?.subnet || 'Active subnet') : scanTarget} · {profileLabel}
                 </p>
               </div>
             </div>
@@ -232,7 +275,7 @@ export const Scanner: React.FC = () => {
             <div className="p-3 bg-neutral-50 dark:bg-neutral-800 rounded">
               <span className="text-[10px] text-neutral-400 uppercase">Worker Pool</span>
               <div className="font-mono text-base font-semibold text-neutral-600 dark:text-neutral-400">
-                64 workers
+                {workerCount} workers
               </div>
             </div>
           </div>
@@ -352,13 +395,13 @@ export const Scanner: React.FC = () => {
               <strong className="text-neutral-900 dark:text-neutral-100">1. Target Resolution &amp; Scoping:</strong> Interfaces with prefix longer than /24 (e.g. /25-/32) except /32 host routes scan their exact CIDR, while shorter-prefix interfaces (e.g. /16 or /20) scope automatically to the host&apos;s local /24 slice. Offline detection applies strictly to IPs inside the scanned slice, keeping hosts outside that slice untouched.
             </p>
             <p>
-              <strong className="text-neutral-900 dark:text-neutral-100">2. Worker Pool &amp; TCP Fallback:</strong> A pool of 64 concurrent workers (no added delay) immediately pulls the next IP as each probe completes. Every target receives an OS ICMP echo probe (~320 ms on Quick, ~500 ms on Full); whenever ICMP times out or lacks permissions, an automatic TCP knock on ports 80, 443, 445, and 22 treats both TCP connect and ECONNREFUSED/RST as alive.
+              <strong className="text-neutral-900 dark:text-neutral-100">2. EDR-Safe Discovery &amp; Pacing:</strong> Under the default EDR-Safe profile, local L2 sweeps avoid spawning <code className="font-mono">ping.exe</code> bursts and avoid probing lateral-movement ports (445 SMB, 22 SSH, 135, 3389). Instead, targets are shuffled and probed gently by 8 paced workers (~35 ms jitter) using kernel ARP resolution and web ports (80/443), preventing SentinelOne behavioral false positives.
             </p>
             <p>
               <strong className="text-neutral-900 dark:text-neutral-100">3. Local ARP &amp; Multicast vs. Routed Subnets:</strong> ARP cache merge and explicit per-interface mDNS/SSDP multicast attribution apply only to directly attached L2 subnets. Routed VLANs rely on ICMP/TCP reachability and match device identities strictly by IP + subnet ID so hosts behind a router never merge on a shared gateway MAC.
             </p>
             <p>
-              <strong className="text-neutral-900 dark:text-neutral-100">4. Banners, Bounded Enrichment, Scheduling &amp; Cancellation:</strong> Host enrichment runs up to 32 hosts at once with 8 concurrent port sockets per host, performing passive TLS/HTTP/SSH/RTSP banner grabbing on Full Discovery. Optional host Nmap XML (-oX) acceleration can be enabled in Settings when installed, falling back automatically to the 64-worker Node.js engine. Scheduled ticks skip if any scan is active (logging to Events), SSE disconnects reconnect without halting the scan, and cancelling saves partial hits without marking devices offline.
+              <strong className="text-neutral-900 dark:text-neutral-100">4. Banners, Bounded Enrichment &amp; Camera Inspection:</strong> Host enrichment is paced according to your Scan Profile (4 hosts / 3 safe ports at a time in EDR-Safe mode), performing passive TLS/HTTP/RTSP/ONVIF/ISAPI banner grabbing on Full Discovery. Switching to Balanced or Fast mode enables deeper port sweeps when EDR whitelisting is configured.
             </p>
           </div>
         )}

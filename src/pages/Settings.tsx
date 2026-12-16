@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNetwork } from '../context/NetworkContext';
 import { useTheme } from '../context/ThemeContext';
-import { AppSettings, DatabaseStats } from '../types/settings';
+import { AppSettings, DatabaseStats, ScanProfile } from '../types/settings';
 import {
   ShieldCheck,
   Cpu,
@@ -29,6 +29,7 @@ export const Settings: React.FC = () => {
   // Scanning settings state
   const [autoDiscovery, setAutoDiscovery] = useState(true);
   const [scanInterval, setScanInterval] = useState('5m');
+  const [scanProfile, setScanProfile] = useState<ScanProfile>('edr-safe');
   const [useNmapWorker, setUseNmapWorker] = useState(false);
 
   // Notifications state
@@ -54,6 +55,7 @@ export const Settings: React.FC = () => {
         if (!isMounted || !s) return;
         setAutoDiscovery(s.autoDiscovery);
         setScanInterval(s.scanInterval);
+        setScanProfile(s.scanProfile || 'edr-safe');
         setNotifyNewDevice(s.notifyNewDevice);
         setNotifyDeviceOffline(s.notifyDeviceOffline);
         setNotifyNetworkChange(s.notifyNetworkChange);
@@ -391,13 +393,44 @@ export const Settings: React.FC = () => {
             </button>
           </div>
 
+          <div className="flex items-center justify-between py-1 border-t border-neutral-100 dark:border-neutral-800 gap-3">
+            <div>
+              <div className="font-semibold text-neutral-800 dark:text-neutral-200 flex items-center gap-2">
+                <span>EDR / Antivirus scan profile</span>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                  {scanProfile === 'edr-safe' ? 'Low-Noise Safe' : scanProfile === 'balanced' ? 'Balanced' : 'High Speed'}
+                </span>
+              </div>
+              <div className="text-neutral-400 text-[11px]">
+                {scanProfile === 'edr-safe'
+                  ? 'Avoids SentinelOne/EDR alerts: zero ping.exe bursts, skips SMB (445) & SSH (22) sweeps, shuffles targets, and paces probes gently.'
+                  : scanProfile === 'balanced'
+                  ? 'Moderate concurrency (16 workers, 15ms pacing) with zero-subprocess L2 discovery and targeted SMB check only if port 445 is open.'
+                  : 'Legacy aggressive mode (64 concurrent workers, 0ms delay, ICMP subprocess sweep). May trigger corporate EDR alerts.'}
+              </div>
+            </div>
+            <select
+              value={scanProfile}
+              onChange={e => {
+                const next = e.target.value as ScanProfile;
+                setScanProfile(next);
+                saveSetting('scanProfile', next);
+              }}
+              className="bg-white dark:bg-neutral-800 text-xs border border-neutral-300 dark:border-neutral-700 rounded px-2.5 py-1 text-neutral-800 dark:text-neutral-200 shrink-0"
+            >
+              <option value="edr-safe">EDR-Safe (Recommended)</option>
+              <option value="balanced">Balanced</option>
+              <option value="fast">Fast (Aggressive)</option>
+            </select>
+          </div>
+
           <div className="flex items-center justify-between py-1 border-t border-neutral-100 dark:border-neutral-800">
             <div>
               <div className="font-semibold text-neutral-800 dark:text-neutral-200">
                 Scan interval
               </div>
               <div className="text-neutral-400 text-[11px]">
-                Periodic ICMP sweep + ARP cache merge frequency (64 concurrent workers, no added delay)
+                Periodic background discovery frequency using the selected scan profile
               </div>
             </div>
             <select
@@ -432,27 +465,29 @@ export const Settings: React.FC = () => {
                 )}
               </div>
               <div className="text-neutral-400 text-[11px]">
-                {capabilities?.nmapAvailable
-                  ? 'Use host Nmap binary (-oX) for accelerated sweeps and service/OS fingerprinting (falls back automatically if interrupted).'
-                  : 'Not installed on host — using built-in zero-dependency 64-worker Node.js engine and pure-Node banner grabbing.'}
+                {scanProfile === 'edr-safe'
+                  ? 'Disabled automatically in EDR-Safe mode to prevent SentinelOne/EDR process-tree alerts.'
+                  : capabilities?.nmapAvailable
+                  ? 'Use host Nmap binary (-oX) for sweeps and service/OS fingerprinting (falls back automatically if interrupted).'
+                  : 'Not installed on host — using built-in zero-dependency Node.js engine and pure-Node banner grabbing.'}
               </div>
             </div>
             <button
-              disabled={!capabilities?.nmapAvailable}
+              disabled={!capabilities?.nmapAvailable || scanProfile === 'edr-safe'}
               onClick={() => {
                 const next = !useNmapWorker;
                 setUseNmapWorker(next);
                 saveSetting('useNmapWorker', next);
               }}
               className={`w-11 h-6 rounded-full transition-colors relative p-0.5 disabled:opacity-40 ${
-                useNmapWorker && capabilities?.nmapAvailable
+                useNmapWorker && capabilities?.nmapAvailable && scanProfile !== 'edr-safe'
                   ? 'bg-neutral-900 dark:bg-neutral-100'
                   : 'bg-neutral-300 dark:bg-neutral-700'
               }`}
             >
               <div
                 className={`w-5 h-5 rounded-full bg-white dark:bg-neutral-900 transition-transform ${
-                  useNmapWorker && capabilities?.nmapAvailable ? 'translate-x-5' : 'translate-x-0'
+                  useNmapWorker && capabilities?.nmapAvailable && scanProfile !== 'edr-safe' ? 'translate-x-5' : 'translate-x-0'
                 }`}
               />
             </button>

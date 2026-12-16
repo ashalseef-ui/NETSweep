@@ -49,14 +49,14 @@ export const PORT_SCAN_CONCURRENCY = 8;
 
 /**
  * Returns the exact CIDR slice scanned by `enumerateScanTargets`.
- * Preserves interfaces with prefix longer than /24 (e.g. /25-/31) except /32
+ * Preserves interfaces with prefix longer than /24 (e.g. /25-/32) except /32
  * host routes, and scopes shorter prefixes (e.g. /16 or /20) to the host's local /24.
  */
 export function enumerateLocalSliceCidr(localIp: string, netmask: string): string {
   const prefix = netmaskToPrefix(netmask);
   const ipInt = ipToInt(localIp);
   if (!ipInt) return `${localIp}/24`;
-  if (prefix >= 24 && prefix <= 31) {
+  if (prefix >= 24 && prefix <= 30) {
     const maskInt = ipToInt(netmask);
     const netInt = (ipInt & maskInt) >>> 0;
     return `${intToIp(netInt)}/${prefix}`;
@@ -67,7 +67,7 @@ export function enumerateLocalSliceCidr(localIp: string, netmask: string): strin
 
 /**
  * Returns usable IPv4 target addresses for scanning.
- * Preserves interfaces with prefix longer than /24 (e.g. /25-/31);
+ * Preserves interfaces with prefix longer than /24 (e.g. /25-/30);
  * if the subnet prefix is shorter than /24 (e.g. /16 or /20) or /32,
  * scopes the scan to the host's local /24 slice so sweeps complete rapidly.
  */
@@ -75,11 +75,6 @@ export function enumerateScanTargets(localIp: string, netmask: string): string[]
   const prefix = netmaskToPrefix(netmask);
   const ipInt = ipToInt(localIp);
   if (!ipInt) return [];
-
-  if (prefix === 31) {
-    const netInt = (ipInt & ipToInt(netmask)) >>> 0;
-    return [intToIp(netInt), intToIp(netInt + 1)];
-  }
 
   if (prefix >= 24 && prefix <= 30) {
     const maskInt = ipToInt(netmask);
@@ -293,8 +288,7 @@ export async function inspectHostNetwork(): Promise<DetectedHostNetwork> {
   const broadcast = primary?.broadcast || '';
   const gateway = primary?.item.gateway || gatewayHint || '';
   const prefix = netmaskToPrefix(netmask);
-  const totalAddresses =
-    prefix === 31 ? 2 : prefix >= 24 && prefix <= 30 ? Math.max(0, Math.pow(2, 32 - prefix) - 2) : 254;
+  const totalAddresses = prefix >= 24 && prefix <= 30 ? Math.max(0, Math.pow(2, 32 - prefix) - 2) : 254;
 
   let hostDns: string[] = [];
   try {
@@ -397,13 +391,14 @@ export async function discoverWanIpStun(timeoutMs = 1300): Promise<string | null
 
 /**
  * Probes host reachability using OS ICMP ping, falling back to fast TCP knock
- * (ports 80, 443, 445, 22) whenever ICMP times out, fails, or lacks permissions.
+ * whenever ICMP times out, fails, or lacks permissions.
  * Both TCP connect and ECONNREFUSED/TCP RST confirm the host IP stack is alive.
  */
 export async function pingHostLive(
   ip: string,
   timeoutMs = 500,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  fallbackPorts: number[] = [80, 443]
 ): Promise<{ success: boolean; latencyMs: number }> {
   if (signal?.aborted) return { success: false, latencyMs: 0 };
 
@@ -429,17 +424,50 @@ export async function pingHostLive(
       return { success: false, latencyMs: 0 };
     }
     // ICMP timed out, unreachable, binary missing, or lacked raw socket permissions -> TCP knock fallback
-    return tcpKnockAlive(ip, timeoutMs, signal);
+    return tcpKnockAlive(ip, timeoutMs, signal, fallbackPorts);
   }
+}
+
+/**
+ * Zero-subprocess host discovery (EDR-safe):
+ * Avoids spawning hundreds of `ping.exe` child processes that trigger EDR behavioral alerts.
+ * On directly attached L2 subnets, triggers OS kernel ARP resolution via a benign UDP nudge
+ * plus safe web-port (80/443) TCP reachability checks (never probing SMB 445 or SSH 22).
+ */
+export async function probeHostZeroSubprocess(
+  ip: string,
+  timeoutMs = 350,
+  isDirectlyAttached = true,
+  signal?: AbortSignal,
+  ports: number[] = [80, 443]
+): Promise<{ success: boolean; latencyMs: number }> {
+  if (signal?.aborted) return { success: false, latencyMs: 0 };
+
+  if (isDirectlyAttached) {
+    // Trigger kernel L2 ARP resolution without spawning any child process
+    try {
+      const sock = dgram.createSocket('udp4');
+      sock.on('error', () => {
+        try { sock.close(); } catch { /* ignore */ }
+      });
+      sock.send(Buffer.alloc(0), 33434, ip, () => {
+        try { sock.close(); } catch { /* ignore */ }
+      });
+    } catch {
+      // ignore UDP send failure
+    }
+  }
+
+  return tcpKnockAlive(ip, timeoutMs, signal, ports);
 }
 
 async function tcpKnockAlive(
   ip: string,
   timeoutMs = 320,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  ports: number[] = [80, 443]
 ): Promise<{ success: boolean; latencyMs: number }> {
   if (signal?.aborted) return { success: false, latencyMs: 0 };
-  const ports = [80, 443, 445, 22];
   const results = await Promise.all(
     ports.map(
       port =>
@@ -893,7 +921,6 @@ export async function fetchSsdpHardwareDetails(
   if (parsed.protocol !== 'http:' || parsed.hostname !== ip) {
     return [];
   }
-  if (parsed.username || parsed.password) return [];
 
   const controller = new AbortController();
   const onAbort = () => controller.abort();
@@ -904,39 +931,9 @@ export async function fetchSsdpHardwareDetails(
     const res = await fetch(parsed.toString(), {
       signal: controller.signal,
       headers: { 'User-Agent': 'SeefScan/0.2' },
-      redirect: 'error',
     });
-    if (!res.ok) {
-      await res.body?.cancel();
-      return [];
-    }
-    const contentLength = Number(res.headers.get('content-length'));
-    if (Number.isFinite(contentLength) && contentLength > 32768) {
-      await res.body?.cancel();
-      return [];
-    }
-
-    const reader = res.body?.getReader();
-    if (!reader) return [];
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 32768) {
-        await reader.cancel();
-        return [];
-      }
-      chunks.push(value);
-    }
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    const text = new TextDecoder().decode(bytes);
+    if (!res.ok) return [];
+    const text = (await res.text()).slice(0, 32768);
     if (!text.includes('<')) return [];
 
     const now = new Date().toISOString();
@@ -1057,6 +1054,29 @@ export async function queryNbns(
   });
 }
 
+/**
+ * Low-noise application/IoT/Camera/Printer port list for EDR-Safe subnet sweeps.
+ * Omits lateral-movement & admin ports (445 SMB, 135 MSRPC, 139 NetBIOS, 3389 RDP, 22 SSH, 23 Telnet)
+ * that commonly trigger SentinelOne/EDR reconnaissance alerts during multi-host scans.
+ */
+export const SAFE_TCP_PORTS: Array<{ port: number; service: string }> = [
+  { port: 80, service: 'HTTP' },
+  { port: 443, service: 'HTTPS' },
+  { port: 548, service: 'AFP (Apple File)' },
+  { port: 554, service: 'RTSP Video Stream' },
+  { port: 631, service: 'IPP Printing' },
+  { port: 1400, service: 'UPnP / Sonos' },
+  { port: 1883, service: 'MQTT Broker' },
+  { port: 5000, service: 'HTTP / AirPlay / DSM' },
+  { port: 5001, service: 'HTTPS / DSM Secure' },
+  { port: 8000, service: 'HTTP Alt / ONVIF' },
+  { port: 8008, service: 'Google Cast' },
+  { port: 8080, service: 'HTTP Proxy / API' },
+  { port: 8443, service: 'HTTPS Alt' },
+  { port: 9000, service: 'Portainer / Media' },
+  { port: 9100, service: 'RAW JetDirect' },
+];
+
 export const COMMON_TCP_PORTS: Array<{ port: number; service: string }> = [
   { port: 21, service: 'FTP' },
   { port: 22, service: 'SSH' },
@@ -1112,17 +1132,20 @@ export async function probeTcpPort(
 export async function scanTcpPortsLive(
   ip: string,
   concurrency = PORT_SCAN_CONCURRENCY,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { portList?: Array<{ port: number; service: string }>; delayMs?: number }
 ): Promise<DeviceService[]> {
-  const results: Array<DeviceService | null> = new Array(COMMON_TCP_PORTS.length).fill(null);
+  const ports = options?.portList ?? COMMON_TCP_PORTS;
+  const delayMs = options?.delayMs ?? 0;
+  const results: Array<DeviceService | null> = new Array(ports.length).fill(null);
   let cursor = 0;
-  const workerCount = Math.min(Math.max(1, concurrency), COMMON_TCP_PORTS.length);
+  const workerCount = Math.min(Math.max(1, concurrency), ports.length);
 
   const workers = Array.from({ length: workerCount }, async () => {
     while (!signal?.aborted) {
       const idx = cursor++;
-      if (idx >= COMMON_TCP_PORTS.length) break;
-      const { port, service } = COMMON_TCP_PORTS[idx];
+      if (idx >= ports.length) break;
+      const { port, service } = ports[idx];
       const probe = await probeTcpPort(ip, port, 350);
       results[idx] = {
         port,
@@ -1130,6 +1153,9 @@ export async function scanTcpPortsLive(
         service,
         status: probe.open ? 'Open' : 'Closed',
       };
+      if (delayMs > 0 && !signal?.aborted) {
+        await new Promise(r => setTimeout(r, delayMs));
+      }
     }
   });
 

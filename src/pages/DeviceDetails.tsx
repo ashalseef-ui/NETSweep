@@ -20,7 +20,6 @@ import {
 } from 'lucide-react';
 import { TrustStatus, DeviceType, DeviceAssetInfo } from '../types/device';
 import { AssetEditPanel } from '../components/assets/AssetEditPanel';
-import { SoftwareInventoryPanel } from '../components/devices/SoftwareInventoryPanel';
 
 const DEVICE_TYPE_OPTIONS: { type: DeviceType; label: string }[] = [
   { type: 'Computer', label: 'Computer / PC' },
@@ -45,7 +44,6 @@ export const DeviceDetails: React.FC = () => {
     pingDevice,
     wakeOnLan,
     scanDevicePorts,
-    auditDeviceSoftware,
     updateDevice,
     mergeDevices
   } = useNetwork();
@@ -999,12 +997,6 @@ export const DeviceDetails: React.FC = () => {
           </div>
         </div>
       </div>
-
-      {/* Installed Software, Packages & Patch Compliance */}
-      <SoftwareInventoryPanel
-        device={selectedDevice}
-        onRunAudit={auditDeviceSoftware}
-      />
 
       {/* Device History (Section 16) */}
       <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-md p-4 space-y-3 transition-colors">

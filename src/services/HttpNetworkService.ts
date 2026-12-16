@@ -1,4 +1,4 @@
-import { Device, DeviceEvent, DeviceService, SoftwareAuditRequest, SoftwareInventoryReport } from '../types/device';
+import { Device, DeviceEvent, DeviceService } from '../types/device';
 import { NetworkInfo, ScanResult } from '../types/network';
 import { NetworkEvent } from '../types/events';
 import { AppSettings, DatabaseStats, EngineCapabilities, MaintenanceResult, PruneResult } from '../types/settings';
@@ -162,21 +162,6 @@ export class HttpNetworkService implements NetworkService {
 
   async scanDevicePorts(id: string): Promise<DeviceService[]> {
     return (await this.request<DeviceService[] | null>('POST', `/v1/devices/${encodeURIComponent(id)}/ports`)) ?? [];
-  }
-
-  async auditDeviceSoftware(
-    id: string,
-    request: SoftwareAuditRequest
-  ): Promise<{ device: Device; report: SoftwareInventoryReport }> {
-    const res = await this.request<{ device: WireDevice; report: SoftwareInventoryReport }>(
-      'POST',
-      `/v1/devices/${encodeURIComponent(id)}/software-audit`,
-      request
-    );
-    return {
-      device: toDevice(res.device),
-      report: res.report,
-    };
   }
 
   async scanNetwork(

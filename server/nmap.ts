@@ -144,14 +144,19 @@ export function parseNmapXml(xml: string): NmapHostResult[] {
 export async function runNmapWorkerScan(
   cidrs: string[],
   mode: 'quick' | 'full',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  profile: 'edr-safe' | 'balanced' | 'fast' = 'edr-safe'
 ): Promise<NmapHostResult[] | null> {
-  if (signal?.aborted) return null;
+  if (signal?.aborted || profile === 'edr-safe') return null;
   const safeCidrs = cidrs.filter(c => /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/.test(c));
   if (safeCidrs.length === 0) return null;
 
   const args =
-    mode === 'full'
+    profile === 'balanced'
+      ? mode === 'full'
+        ? ['-sT', '--top-ports', '15', '-T2', '--max-parallelism', '16', '-oX', '-', ...safeCidrs]
+        : ['-sn', '-T2', '--max-parallelism', '16', '-oX', '-', ...safeCidrs]
+      : mode === 'full'
       ? ['-sT', '--top-ports', '25', '-sV', '--version-light', '-T4', '--min-parallelism', '64', '-oX', '-', ...safeCidrs]
       : ['-sn', '-T4', '--min-parallelism', '64', '-oX', '-', ...safeCidrs];
 

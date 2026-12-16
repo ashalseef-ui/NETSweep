@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { NetworkProvider, useNetwork } from './context/NetworkContext';
 import { Sidebar } from './components/layout/Sidebar';
@@ -6,62 +6,52 @@ import { TopBar } from './components/layout/TopBar';
 import { TopRibbonNav } from './components/layout/TopRibbonNav';
 import { FloatingDockNav } from './components/layout/FloatingDockNav';
 import { CommandPalette } from './components/layout/CommandPalette';
+import { Dashboard } from './pages/Dashboard';
+import { Devices } from './pages/Devices';
+import { DeviceDetails } from './pages/DeviceDetails';
+import { Network } from './pages/Network';
+import { Subnets } from './pages/Subnets';
+import { Neighbors } from './pages/Neighbors';
+import { Assets } from './pages/Assets';
+import { Scanner } from './pages/Scanner';
+import { Events } from './pages/Events';
+import { Themes } from './pages/Themes';
+import { Settings } from './pages/Settings';
 import { NetworkService } from './services/NetworkService';
-
-const Dashboard = lazy(() => import('./pages/Dashboard').then(module => ({ default: module.Dashboard })));
-const Devices = lazy(() => import('./pages/Devices').then(module => ({ default: module.Devices })));
-const DeviceDetails = lazy(() => import('./pages/DeviceDetails').then(module => ({ default: module.DeviceDetails })));
-const Network = lazy(() => import('./pages/Network').then(module => ({ default: module.Network })));
-const Subnets = lazy(() => import('./pages/Subnets').then(module => ({ default: module.Subnets })));
-const Neighbors = lazy(() => import('./pages/Neighbors').then(module => ({ default: module.Neighbors })));
-const Assets = lazy(() => import('./pages/Assets').then(module => ({ default: module.Assets })));
-const Scanner = lazy(() => import('./pages/Scanner').then(module => ({ default: module.Scanner })));
-const Events = lazy(() => import('./pages/Events').then(module => ({ default: module.Events })));
-const Themes = lazy(() => import('./pages/Themes').then(module => ({ default: module.Themes })));
-const Settings = lazy(() => import('./pages/Settings').then(module => ({ default: module.Settings })));
 
 const MainContent: React.FC<{ dockPadding: boolean }> = ({ dockPadding }) => {
   const { activePage } = useNetwork();
-  let page = <Dashboard />;
-
-  switch (activePage) {
-    case 'devices':
-      page = <Devices />;
-      break;
-    case 'device-details':
-      page = <DeviceDetails />;
-      break;
-    case 'network':
-      page = <Network />;
-      break;
-    case 'subnets':
-      page = <Subnets />;
-      break;
-    case 'neighbors':
-      page = <Neighbors />;
-      break;
-    case 'assets':
-      page = <Assets />;
-      break;
-    case 'scanner':
-      page = <Scanner />;
-      break;
-    case 'events':
-      page = <Events />;
-      break;
-    case 'themes':
-      page = <Themes />;
-      break;
-    case 'settings':
-      page = <Settings />;
-      break;
-  }
 
   return (
     <main className={`flex-1 overflow-y-auto nw-canvas transition-colors ${dockPadding ? 'pb-24' : ''}`}>
-      <Suspense fallback={<div className="p-6 text-sm text-neutral-500" role="status">Loading page...</div>}>
-        {page}
-      </Suspense>
+      {(() => {
+        switch (activePage) {
+          case 'dashboard':
+            return <Dashboard />;
+          case 'devices':
+            return <Devices />;
+          case 'device-details':
+            return <DeviceDetails />;
+          case 'network':
+            return <Network />;
+          case 'subnets':
+            return <Subnets />;
+          case 'neighbors':
+            return <Neighbors />;
+          case 'assets':
+            return <Assets />;
+          case 'scanner':
+            return <Scanner />;
+          case 'events':
+            return <Events />;
+          case 'themes':
+            return <Themes />;
+          case 'settings':
+            return <Settings />;
+          default:
+            return <Dashboard />;
+        }
+      })()}
     </main>
   );
 };

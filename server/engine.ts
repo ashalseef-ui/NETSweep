@@ -10,8 +10,6 @@ import type {
   NetworkInfo,
   SnmpPollSnapshot,
   SnmpTargetRecord,
-  SoftwareAuditRequest,
-  SoftwareInventoryReport,
   SubnetRecord,
   WireDevice,
   WireScanResult,
@@ -19,12 +17,14 @@ import type {
 import { LedgerStore } from './store.ts';
 import {
   PORT_SCAN_CONCURRENCY,
+  SAFE_TCP_PORTS,
   discoverWanIpStun,
   enumerateLocalSliceCidr,
   enumerateScanTargets,
   fetchSsdpHardwareDetails,
   inspectHostNetwork,
   pingHostLive,
+  probeHostZeroSubprocess,
   queryMdns,
   queryNbns,
   querySsdp,
@@ -33,6 +33,7 @@ import {
   scanTcpPortsLive,
   sendWakeOnLanPacket,
 } from './netenv.ts';
+import type { ScanProfile } from './types.ts';
 import { isRandomizedMac, lookupVendor } from './oui.ts';
 import { buildAutoSubnets, enumerateCidrTargets, ipMatchesCidr, parseCidr } from './subnets.ts';
 import { collectLiveNeighbors } from './neighbors.ts';
@@ -42,13 +43,71 @@ import { detectNmapCapability, runNmapWorkerScan, type NmapHostResult } from './
 import { inspectLocalHardware, synthesizeHardwareDetails } from './hardware.ts';
 import { probeCameraDeviceDetails } from './camera.ts';
 import { inspectSmbFingerprint } from './smb.ts';
-import { runDeviceSoftwareAudit } from './softwareAudit.ts';
 
-/** Easy-to-adjust concurrency limits (64 concurrent sweep workers, no added delay) */
+/** Easy-to-adjust concurrency limits & EDR-safe scan profiles */
 export const SWEEP_WORKER_CONCURRENCY = 64;
 export const ENRICHMENT_HOST_CONCURRENCY = 32;
 export { PORT_SCAN_CONCURRENCY };
-const MAX_RETAINED_SCAN_JOBS = 100;
+
+interface ScanProfileConfig {
+  sweepConcurrency: number;
+  sweepDelayMs: number;
+  shuffleTargets: boolean;
+  usePingSubprocessOnLan: boolean;
+  fallbackPorts: number[];
+  enrichmentConcurrency: number;
+  enrichmentDelayMs: number;
+  portScanConcurrency: number;
+  portScanDelayMs: number;
+  useSafePortsOnly: boolean;
+  allowRawSmbProbe: boolean;
+  allowNmap: boolean;
+}
+
+const SCAN_PROFILES: Record<ScanProfile, ScanProfileConfig> = {
+  'edr-safe': {
+    sweepConcurrency: 8,
+    sweepDelayMs: 35,
+    shuffleTargets: true,
+    usePingSubprocessOnLan: false,
+    fallbackPorts: [80, 443],
+    enrichmentConcurrency: 4,
+    enrichmentDelayMs: 40,
+    portScanConcurrency: 3,
+    portScanDelayMs: 25,
+    useSafePortsOnly: true,
+    allowRawSmbProbe: false,
+    allowNmap: false,
+  },
+  balanced: {
+    sweepConcurrency: 16,
+    sweepDelayMs: 15,
+    shuffleTargets: true,
+    usePingSubprocessOnLan: false,
+    fallbackPorts: [80, 443],
+    enrichmentConcurrency: 8,
+    enrichmentDelayMs: 15,
+    portScanConcurrency: 4,
+    portScanDelayMs: 10,
+    useSafePortsOnly: false,
+    allowRawSmbProbe: true,
+    allowNmap: true,
+  },
+  fast: {
+    sweepConcurrency: 64,
+    sweepDelayMs: 0,
+    shuffleTargets: false,
+    usePingSubprocessOnLan: true,
+    fallbackPorts: [80, 443, 445, 22],
+    enrichmentConcurrency: 32,
+    enrichmentDelayMs: 0,
+    portScanConcurrency: 8,
+    portScanDelayMs: 0,
+    useSafePortsOnly: false,
+    allowRawSmbProbe: true,
+    allowNmap: true,
+  },
+};
 
 export interface ScanSnapshot {
   scanId: string;
@@ -100,7 +159,8 @@ async function runWithConcurrency<T>(
   items: T[],
   limit: number,
   workerFn: (item: T, index: number) => Promise<void>,
-  shouldStop?: () => boolean
+  shouldStop?: () => boolean,
+  delayMs = 0
 ): Promise<void> {
   if (items.length === 0) return;
   let cursor = 0;
@@ -110,9 +170,23 @@ async function runWithConcurrency<T>(
       const idx = cursor++;
       if (idx >= items.length) break;
       await workerFn(items[idx], idx);
+      if (delayMs > 0 && !shouldStop?.()) {
+        // Add slight jitter to avoid rigid automated burst cadence
+        const jitter = Math.round(delayMs * (0.7 + Math.random() * 0.6));
+        await new Promise(r => setTimeout(r, jitter));
+      }
     }
   });
   await Promise.all(workers);
+}
+
+function shuffleCopy<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
 }
 
 function inferDeviceType(
@@ -416,12 +490,6 @@ export class NetworkEngine {
       }
     }
 
-    while (this.scans.size >= MAX_RETAINED_SCAN_JOBS) {
-      const oldestCompletedId = Array.from(this.scans).find(([, scan]) => scan.snapshot.done)?.[0];
-      if (!oldestCompletedId) break;
-      this.scans.delete(oldestCompletedId);
-    }
-
     const scanId = `scan-${Date.now()}`;
     const job = new ScanJob(scanId, type, target, 254);
     this.scans.set(scanId, job);
@@ -553,20 +621,25 @@ export class NetworkEngine {
     let scanned = 0;
     let lastEmitAt = 0;
 
+    const settings = this.store.getSettings();
+    const activeProfile: ScanProfile = settings.scanProfile || 'edr-safe';
+    const profileCfg = SCAN_PROFILES[activeProfile] || SCAN_PROFILES['edr-safe'];
+
     // Measure local host itself if inside the scanned target slice (never hardcode 1ms)
     const probeTimeoutMs = job.snapshot.type === 'full' ? 500 : 320;
     if (targetSet.has(netInfo.localIp)) {
-      const selfPing = await pingHostLive(netInfo.localIp, 250, job.abortController.signal);
+      const selfPing = profileCfg.usePingSubprocessOnLan
+        ? await pingHostLive(netInfo.localIp, 250, job.abortController.signal, profileCfg.fallbackPorts)
+        : await probeHostZeroSubprocess(netInfo.localIp, 200, true, job.abortController.signal, profileCfg.fallbackPorts);
       aliveHosts.set(netInfo.localIp, selfPing.success ? selfPing.latencyMs : undefined);
     }
 
-    // Optional host Nmap XML worker (only when enabled in settings & binary installed on host)
-    const settings = this.store.getSettings();
+    // Optional host Nmap XML worker (disabled in EDR-Safe mode)
     let usedNmap = false;
-    if (settings.useNmapWorker && scopeCidrs.length > 0 && !job.cancelled) {
+    if (settings.useNmapWorker && profileCfg.allowNmap && scopeCidrs.length > 0 && !job.cancelled) {
       const cap = await detectNmapCapability();
       if (cap.available) {
-        const nmapHosts = await runNmapWorkerScan(scopeCidrs, job.snapshot.type, job.abortController.signal);
+        const nmapHosts = await runNmapWorkerScan(scopeCidrs, job.snapshot.type, job.abortController.signal, activeProfile);
         if (nmapHosts && !job.cancelled) {
           usedNmap = true;
           for (const nh of nmapHosts) {
@@ -586,15 +659,21 @@ export class NetworkEngine {
       }
     }
 
-    // Built-in 64-worker pool fallback / default: each worker immediately grabs the next IP (no batch stalling)
+    // Built-in worker pool respecting active ScanProfile (EDR-safe, Balanced, or Fast)
     if (!usedNmap) {
+      const sweepList = profileCfg.shuffleTargets ? shuffleCopy(targets) : targets;
       await runWithConcurrency(
-        targets,
-        SWEEP_WORKER_CONCURRENCY,
+        sweepList,
+        profileCfg.sweepConcurrency,
         async ip => {
           if (job.cancelled) return;
           if (ip !== netInfo.localIp) {
-            const res = await pingHostLive(ip, probeTimeoutMs, job.abortController.signal);
+            const meta = targetMetaMap.get(ip);
+            const isDirect = meta?.isDirectlyAttached ?? false;
+            const res =
+              isDirect && !profileCfg.usePingSubprocessOnLan
+                ? await probeHostZeroSubprocess(ip, probeTimeoutMs, true, job.abortController.signal, profileCfg.fallbackPorts)
+                : await pingHostLive(ip, probeTimeoutMs, job.abortController.signal, profileCfg.fallbackPorts);
             if (res.success) {
               aliveHosts.set(ip, res.latencyMs);
             }
@@ -611,8 +690,14 @@ export class NetworkEngine {
             });
           }
         },
-        () => job.cancelled
+        () => job.cancelled,
+        profileCfg.sweepDelayMs
       );
+    }
+
+    // Allow kernel ARP replies from zero-subprocess probes to settle briefly before reading ARP table
+    if (!profileCfg.usePingSubprocessOnLan && !job.cancelled) {
+      await new Promise(r => setTimeout(r, 120));
     }
 
     // Read real OS ARP/neighbor cache + multicast responses
@@ -751,10 +836,10 @@ export class NetworkEngine {
       return;
     }
 
-    // Bounded per-host enrichment pool (default 32 hosts at once, 8 concurrent ports per host)
+    // Bounded per-host enrichment pool respecting active ScanProfile
     await runWithConcurrency(
       liveIps,
-      ENRICHMENT_HOST_CONCURRENCY,
+      profileCfg.enrichmentConcurrency,
       async ip => {
         if (job.cancelled) return;
         const meta = targetMetaMap.get(ip);
@@ -802,7 +887,10 @@ export class NetworkEngine {
           nmapInfo && nmapInfo.services.length > 0
             ? Promise.resolve(nmapInfo.services)
             : job.snapshot.type === 'full'
-            ? scanTcpPortsLive(ip, PORT_SCAN_CONCURRENCY, job.abortController.signal)
+            ? scanTcpPortsLive(ip, profileCfg.portScanConcurrency, job.abortController.signal, {
+                portList: profileCfg.useSafePortsOnly ? SAFE_TCP_PORTS : undefined,
+                delayMs: profileCfg.portScanDelayMs,
+              })
             : Promise.resolve([]),
         ]);
 
@@ -818,9 +906,20 @@ export class NetworkEngine {
         let bannerTypeHint: DeviceType | undefined;
         let snmpDetails: Awaited<ReturnType<typeof probeSnmpDeviceDetails>> = null;
         let cameraDetails: Awaited<ReturnType<typeof probeCameraDeviceDetails>> | null = null;
+        let smbDetails: Awaited<ReturnType<typeof inspectSmbFingerprint>> | null = null;
 
         if (job.snapshot.type === 'full' && !job.cancelled) {
           const ssdpLoc = evidence.find(e => e.source === 'SSDP' && e.key === 'location')?.value;
+          const vLower = vendor.toLowerCase();
+          const isLikelyCamera =
+            vLower.includes('hikvision') ||
+            vLower.includes('dahua') ||
+            vLower.includes('axis') ||
+            vLower.includes('reolink') ||
+            vLower.includes('amcrest') ||
+            evidence.some(e => /hikvision|onvif|ipcamera|rtsp/i.test(e.value));
+          const hasSmbOpen = rawServices.some(s => s.port === 445 && s.status === 'Open');
+
           const [bannerRes, ssdpXmlEv, snmpRes, cameraRes, smbRes] = await Promise.all([
             rawServices.length > 0
               ? grabServiceBanners(ip, rawServices, job.abortController.signal)
@@ -829,8 +928,12 @@ export class NetworkEngine {
               ? fetchSsdpHardwareDetails(ip, ssdpLoc, 700, job.abortController.signal)
               : Promise.resolve([]),
             !isSelf ? probeSnmpDeviceDetails(ip, 'public', 400) : Promise.resolve(null),
-            !isSelf ? probeCameraDeviceDetails(ip, rawServices, 650, job.abortController.signal) : Promise.resolve(null),
-            !isSelf ? inspectSmbFingerprint(ip, 445, 650, job.abortController.signal) : Promise.resolve(null),
+            !isSelf
+              ? probeCameraDeviceDetails(ip, rawServices, 650, job.abortController.signal, isLikelyCamera)
+              : Promise.resolve(null),
+            !isSelf && profileCfg.allowRawSmbProbe && hasSmbOpen
+              ? inspectSmbFingerprint(ip, 445, 650, job.abortController.signal)
+              : Promise.resolve(null),
           ]);
 
           if (bannerRes) {
@@ -855,6 +958,7 @@ export class NetworkEngine {
             evidence.push(...cameraRes.evidence);
           }
           if (smbRes) {
+            smbDetails = smbRes;
             evidence.push(...smbRes.evidence);
           }
         }
@@ -968,7 +1072,8 @@ export class NetworkEngine {
           ],
         });
       },
-      () => job.cancelled
+      () => job.cancelled,
+      profileCfg.enrichmentDelayMs
     );
 
     const { newCount } = this.store.upsertDiscoveredDevices(
@@ -981,19 +1086,16 @@ export class NetworkEngine {
     const durationMs = Date.now() - startedAt;
     const finishedAt = new Date().toISOString();
 
-    const cancelled = job.cancelled;
-    if (!cancelled) {
-      for (const sub of resolvedSubnets) {
-        if (sub.source === 'custom') {
-          this.store.updateCustomSubnet(sub.id, { lastScannedAt: finishedAt });
-        } else {
-          this.autoScanTimestamps.set(sub.id, finishedAt);
-        }
+    for (const sub of resolvedSubnets) {
+      if (sub.source === 'custom') {
+        this.store.updateCustomSubnet(sub.id, { lastScannedAt: finishedAt });
+      } else {
+        this.autoScanTimestamps.set(sub.id, finishedAt);
       }
-      if (resolvedSubnets.length === 0) {
-        const primarySub = allSubnets.find(s => s.cidr === netInfo.subnet || ipMatchesCidr(netInfo.localIp, s.cidr));
-        if (primarySub) this.autoScanTimestamps.set(primarySub.id, finishedAt);
-      }
+    }
+    if (resolvedSubnets.length === 0) {
+      const primarySub = allSubnets.find(s => s.cidr === netInfo.subnet || ipMatchesCidr(netInfo.localIp, s.cidr));
+      if (primarySub) this.autoScanTimestamps.set(primarySub.id, finishedAt);
     }
 
     const targetLabel =
@@ -1001,40 +1103,38 @@ export class NetworkEngine {
         ? `${resolvedSubnets.length} enabled subnets`
         : resolvedSubnets[0]?.cidr || scopeCidrs[0] || netInfo.subnet;
 
-    if (!cancelled) this.store.incrementScanCount();
+    this.store.incrementScanCount();
     this.store.addEvent({
       id: `evt-scan-${Date.now()}`,
       timestamp: finishedAt,
       type: 'scan',
-      title: cancelled
-        ? 'scan cancelled'
-        : `${job.snapshot.type === 'quick' ? 'Quick' : 'Full'} live scan completed`,
-      details: `${cancelled ? scanned : total}/${total} addresses surveyed on ${targetLabel} · ${discoveredDevices.length} hosts responding`,
+      title: `${job.snapshot.type === 'quick' ? 'Quick' : 'Full'} live scan completed`,
+      details: `${total} addresses surveyed on ${targetLabel} · ${discoveredDevices.length} hosts responding`,
     });
 
     const result: WireScanResult = {
       scanId: job.snapshot.scanId,
       type: job.snapshot.type,
       target: targetLabel,
-      scannedAddresses: cancelled ? scanned : total,
+      scannedAddresses: total,
       totalAddresses: total,
       devicesFound: discoveredDevices.length,
       newDevices: newCount,
       errors: 0,
       durationMs,
       timestamp: finishedAt,
-      cancelled,
+      cancelled: false,
     };
 
     if (this.activeScanId === job.snapshot.scanId) {
       this.activeScanId = null;
     }
     job.update({
-      progress: cancelled ? Math.round((scanned / Math.max(1, total)) * 100) : 100,
-      scanned: cancelled ? scanned : total,
+      progress: 100,
+      scanned: total,
       found: discoveredDevices.length,
       done: true,
-      cancelled,
+      cancelled: false,
       result,
     });
   }
@@ -1052,17 +1152,32 @@ export class NetworkEngine {
     const dev = this.store.getDevice(id);
     if (!dev) throw new Error(`Device ${id} not found`);
     if (dev.status === 'offline') return [];
+    const settings = this.store.getSettings();
+    const activeProfile: ScanProfile = settings.scanProfile || 'edr-safe';
+    const profileCfg = SCAN_PROFILES[activeProfile] || SCAN_PROFILES['edr-safe'];
     const ssdpLoc = (dev.evidence || []).find(e => e.source === 'SSDP' && e.key === 'location')?.value;
+    const isLikelyCamera =
+      dev.type === 'Camera' ||
+      /hikvision|dahua|axis|reolink|amcrest/i.test(dev.vendor) ||
+      (dev.evidence || []).some(e => /hikvision|onvif|ipcamera|rtsp/i.test(e.value));
+
     const [rawServices, ssdpXmlEv, snmpRes] = await Promise.all([
-      scanTcpPortsLive(dev.ip, PORT_SCAN_CONCURRENCY),
+      scanTcpPortsLive(dev.ip, profileCfg.portScanConcurrency, undefined, {
+        portList: profileCfg.useSafePortsOnly ? SAFE_TCP_PORTS : undefined,
+        delayMs: profileCfg.portScanDelayMs,
+      }),
       ssdpLoc && !dev.isRouted ? fetchSsdpHardwareDetails(dev.ip, ssdpLoc, 700) : Promise.resolve([]),
       !dev.isLocalHost ? probeSnmpDeviceDetails(dev.ip, 'public', 450) : Promise.resolve(null),
     ]);
-    const bannerRes = await grabServiceBanners(dev.ip, rawServices);
+    const [bannerRes, cameraRes] = await Promise.all([
+      grabServiceBanners(dev.ip, rawServices),
+      !dev.isLocalHost ? probeCameraDeviceDetails(dev.ip, rawServices, 650, undefined, isLikelyCamera) : Promise.resolve(null),
+    ]);
     const extraEvidence: DiscoveryEvidence[] = [
       ...bannerRes.evidence,
       ...ssdpXmlEv,
       ...(snmpRes?.evidence || []),
+      ...(cameraRes?.evidence || []),
     ];
     const combinedEvidence = [...extraEvidence, ...(dev.evidence || [])];
     const hwSynth = synthesizeHardwareDetails({
@@ -1075,6 +1190,7 @@ export class NetworkEngine {
       bannerFirmware: bannerRes.firmwareHint,
       bannerOs: bannerRes.osHint,
       snmpDetails: snmpRes || undefined,
+      cameraDetails: cameraRes || undefined,
       localHardware: dev.isLocalHost ? inspectLocalHardware() : undefined,
     });
 
@@ -1088,26 +1204,6 @@ export class NetworkEngine {
       hwSynth.vendor
     );
     return bannerRes.services;
-  }
-
-  public async auditDeviceSoftware(
-    id: string,
-    request: SoftwareAuditRequest
-  ): Promise<{ device: WireDevice; report: SoftwareInventoryReport }> {
-    const dev = this.store.getDevice(id);
-    if (!dev) {
-      throw new Error(`Device ${id} not found`);
-    }
-    const effectiveReq: SoftwareAuditRequest =
-      dev.isLocalHost && request.protocol === 'local'
-        ? { protocol: 'local' }
-        : request;
-    const report = await runDeviceSoftwareAudit(dev.ip, effectiveReq);
-    const updated = this.store.updateDeviceSoftwareInventory(id, report);
-    return {
-      device: updated || { ...dev, softwareInventory: report },
-      report,
-    };
   }
 
   public getHistory(id: string): DeviceEvent[] {

@@ -88,51 +88,6 @@ export interface HardwareDetails {
   detectedVia?: string[];
 }
 
-export type SoftwareAuditProtocol = 'ssh' | 'winrm' | 'wmi' | 'local';
-
-export interface SoftwarePackage {
-  name: string;
-  version: string;
-  publisher?: string;
-  architecture?: string;
-  installDate?: string;
-  source?: string;
-  licenseStatus?: 'licensed' | 'open-source' | 'unknown' | 'flagged';
-}
-
-export interface SoftwarePatch {
-  id: string;
-  title?: string;
-  description?: string;
-  installedOn?: string;
-  status: 'installed' | 'pending';
-}
-
-export interface SoftwareInventoryReport {
-  auditedAt: string;
-  protocol: SoftwareAuditProtocol;
-  osName?: string;
-  osVersion?: string;
-  kernelOrBuild?: string;
-  packageManager?: string;
-  totalPackages: number;
-  installedPatchesCount: number;
-  pendingUpdatesCount: number;
-  complianceStatus: 'compliant' | 'updates-pending' | 'review-needed';
-  packages: SoftwarePackage[];
-  patches: SoftwarePatch[];
-  notes?: string;
-}
-
-export interface SoftwareAuditRequest {
-  protocol: SoftwareAuditProtocol;
-  port?: number;
-  username?: string;
-  password?: string;
-  privateKey?: string;
-  useTls?: boolean;
-}
-
 export interface WireDevice {
   id: string;
   name: string;
@@ -162,7 +117,6 @@ export interface WireDevice {
   services?: DeviceService[];
   history?: DeviceEvent[];
   evidence?: DiscoveryEvidence[];
-  softwareInventory?: SoftwareInventoryReport;
 }
 
 export interface WireEvent {
@@ -364,9 +318,12 @@ export interface EngineCapabilities {
   nmapVersion?: string;
 }
 
+export type ScanProfile = 'edr-safe' | 'balanced' | 'fast';
+
 export interface Settings {
   autoDiscovery: boolean;
   scanInterval: '1m' | '5m' | '15m' | '1h' | 'manual';
+  scanProfile?: ScanProfile;
   notifyNewDevice: boolean;
   notifyDeviceOffline: boolean;
   notifyNetworkChange: boolean;

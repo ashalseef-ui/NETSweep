@@ -1,4 +1,4 @@
-import { Device, DeviceEvent, DeviceService, SoftwareAuditRequest, SoftwareInventoryReport } from '../types/device';
+import { Device, DeviceEvent, DeviceService } from '../types/device';
 import { NetworkInfo, ScanResult } from '../types/network';
 import { NetworkEvent } from '../types/events';
 import { AppSettings, DatabaseStats, EngineCapabilities, MaintenanceResult, PruneResult } from '../types/settings';
@@ -42,7 +42,6 @@ export interface NetworkService {
   pingDevice(ip: string): Promise<{ success: boolean; latencyMs: number }>;
   wakeOnLan(mac: string): Promise<{ success: boolean; message: string }>;
   scanDevicePorts(id: string): Promise<DeviceService[]>;
-  auditDeviceSoftware?(id: string, request: SoftwareAuditRequest): Promise<{ device: Device; report: SoftwareInventoryReport }>;
   mergeDevices?(targetId: string, sourceId: string): Promise<void>;
 
   // Multi-Subnet & IPAM

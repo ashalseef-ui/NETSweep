@@ -1,6 +1,9 @@
+export type ScanProfile = 'edr-safe' | 'balanced' | 'fast';
+
 export interface AppSettings {
   autoDiscovery: boolean;
   scanInterval: string; // '1m' | '5m' | '15m' | '1h' | 'manual'
+  scanProfile?: ScanProfile;
   notifyNewDevice: boolean;
   notifyDeviceOffline: boolean;
   notifyNetworkChange: boolean;
