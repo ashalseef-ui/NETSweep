@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { Device, DeviceService } from '../types/device';
+import { AuthInspectRequest, AuthInspectResult, Device, DeviceService } from '../types/device';
 import { NetworkInfo, ScanResult } from '../types/network';
 import { NetworkEvent } from '../types/events';
 import { CreateSubnetInput, SubnetRecord, UpdateSubnetInput } from '../types/subnet';
@@ -68,6 +68,7 @@ interface NetworkContextType {
   pingDevice: (ip: string) => Promise<{ success: boolean; latencyMs: number }>;
   wakeOnLan: (mac: string) => Promise<{ success: boolean; message: string }>;
   scanDevicePorts: (id: string) => Promise<DeviceService[]>;
+  inspectDeviceAuthenticated: (id: string, req: AuthInspectRequest) => Promise<AuthInspectResult>;
   clearError: () => void;
 }
 
@@ -373,6 +374,24 @@ export const NetworkProvider: React.FC<{
     [service]
   );
 
+  const inspectDeviceAuthenticated = useCallback(
+    async (id: string, req: AuthInspectRequest): Promise<AuthInspectResult> => {
+      if (!service.inspectDeviceAuthenticated) {
+        throw new Error('Authenticated inspection is not supported by this service backend.');
+      }
+      const res = await service.inspectDeviceAuthenticated(id, req);
+      setDevices(prev => prev.map(d => (d.id === id ? res.device : d)));
+      if (service.getEvents) {
+        service.getEvents().then(setEvents).catch(() => {});
+      }
+      if (service.getAssetSummary) {
+        service.getAssetSummary().then(setAssetSummary).catch(() => {});
+      }
+      return res;
+    },
+    [service]
+  );
+
   const clearError = useCallback(() => {
     setError(null);
     loadData();
@@ -419,6 +438,7 @@ export const NetworkProvider: React.FC<{
         pingDevice,
         wakeOnLan,
         scanDevicePorts,
+        inspectDeviceAuthenticated,
         clearError
       }}
     >

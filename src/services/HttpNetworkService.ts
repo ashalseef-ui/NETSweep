@@ -1,4 +1,4 @@
-import { Device, DeviceEvent, DeviceService } from '../types/device';
+import { AuthInspectRequest, AuthInspectResult, Device, DeviceEvent, DeviceService } from '../types/device';
 import { NetworkInfo, ScanResult } from '../types/network';
 import { NetworkEvent } from '../types/events';
 import { AppSettings, DatabaseStats, EngineCapabilities, MaintenanceResult, PruneResult } from '../types/settings';
@@ -162,6 +162,19 @@ export class HttpNetworkService implements NetworkService {
 
   async scanDevicePorts(id: string): Promise<DeviceService[]> {
     return (await this.request<DeviceService[] | null>('POST', `/v1/devices/${encodeURIComponent(id)}/ports`)) ?? [];
+  }
+
+  async inspectDeviceAuthenticated(id: string, req: AuthInspectRequest): Promise<AuthInspectResult> {
+    type WireAuthInspectResult = Omit<AuthInspectResult, 'device'> & { device: WireDevice };
+    const res = await this.request<WireAuthInspectResult>(
+      'POST',
+      `/v1/devices/${encodeURIComponent(id)}/inspect-authenticated`,
+      req
+    );
+    return {
+      ...res,
+      device: toDevice(res.device),
+    };
   }
 
   async scanNetwork(

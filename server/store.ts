@@ -360,13 +360,14 @@ export class LedgerStore {
           isRouted: host.isRouted ?? prev.isRouted,
           lastSeen: now,
           latencyMs: host.latencyMs,
-          os: host.os || prev.os,
+          os: prev.hardware?.lastAuthenticatedScanAt && prev.os ? prev.os : host.os || prev.os,
           subnetId: host.subnetId ?? prev.subnetId,
           subnetCidr: host.subnetCidr ?? prev.subnetCidr,
           vlanId: prev.vlanId ?? host.vlanId,
           hardware: mergedHardware,
           asset: mergedAsset,
           services: host.services && host.services.length > 0 ? host.services : prev.services,
+          installedSoftware: prev.installedSoftware,
           evidence: mergedEvidence,
           history: nextHistory.slice(0, 50),
         };
@@ -549,6 +550,76 @@ export class LedgerStore {
     return { ...this.state.devices[idx] };
   }
 
+  public applyAuthenticatedInspection(
+    id: string,
+    payload: {
+      protocolUsed: string;
+      os?: string;
+      vendor?: string;
+      hardware: HardwareDetails;
+      installedSoftware: WireDevice['installedSoftware'];
+      evidence: DiscoveryEvidence[];
+    }
+  ): WireDevice | undefined {
+    const idx = this.state.devices.findIndex(d => d.id === id);
+    if (idx === -1) return undefined;
+    const prev = this.state.devices[idx];
+    const now = new Date().toISOString();
+
+    const mergedEvidence = [...payload.evidence, ...(prev.evidence || [])].filter(
+      (ev, i, arr) => arr.findIndex(x => x.source === ev.source && x.key === ev.key && x.value === ev.value) === i
+    );
+
+    const mergedHardware: HardwareDetails = {
+      ...(prev.hardware || {}),
+      ...payload.hardware,
+      make: payload.hardware.make || prev.hardware?.make,
+      model: payload.hardware.model || prev.hardware?.model,
+      modelNumber: payload.hardware.modelNumber || prev.hardware?.modelNumber,
+      serialNumber: payload.hardware.serialNumber || prev.hardware?.serialNumber,
+      firmware: payload.hardware.firmware || prev.hardware?.firmware,
+      cpu: payload.hardware.cpu || prev.hardware?.cpu,
+      memoryGb: payload.hardware.memoryGb ?? prev.hardware?.memoryGb,
+      architecture: payload.hardware.architecture || prev.hardware?.architecture,
+      board: payload.hardware.board || prev.hardware?.board,
+      detectedVia: Array.from(
+        new Set([...(prev.hardware?.detectedVia || []), ...(payload.hardware.detectedVia || [])])
+      ),
+    };
+
+    const updatedAsset =
+      mergedHardware.model || mergedHardware.serialNumber
+        ? {
+            ...(prev.asset || {}),
+            model: mergedHardware.model || prev.asset?.model,
+            serialNumber: mergedHardware.serialNumber || prev.asset?.serialNumber,
+          }
+        : prev.asset;
+
+    const histEntry = {
+      id: `h-auth-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: now,
+      type: 'service_detected' as const,
+      description: `Authenticated inspection (${payload.protocolUsed}): ${payload.installedSoftware?.length ?? 0} software/capability entries`,
+    };
+
+    this.state.devices[idx] = {
+      ...prev,
+      vendor:
+        payload.vendor && (prev.vendor === 'Unknown Vendor' || prev.vendor === 'Private / Randomized MAC' || prev.vendor === 'This Device')
+          ? payload.vendor
+          : prev.vendor,
+      os: payload.os || prev.os,
+      hardware: mergedHardware,
+      asset: updatedAsset,
+      installedSoftware: payload.installedSoftware,
+      evidence: mergedEvidence,
+      history: [histEntry, ...(prev.history || [])].slice(0, 50),
+    };
+    this.persist();
+    return { ...this.state.devices[idx] };
+  }
+
   public mergeDevices(targetId: string, sourceId: string): boolean {
     if (targetId === sourceId) return false;
     const targetIdx = this.state.devices.findIndex(d => d.id === targetId);
@@ -581,6 +652,8 @@ export class LedgerStore {
 
     this.state.devices[targetIdx] = {
       ...target,
+      hardware: target.hardware || source.hardware,
+      installedSoftware: target.installedSoftware?.length ? target.installedSoftware : source.installedSoftware,
       history: mergedHistory,
       evidence: mergedEvidence,
       services: mergedServices,

@@ -16,9 +16,15 @@ import {
   Layers,
   GitMerge,
   Copy,
-  AlertTriangle
+  AlertTriangle,
+  KeyRound,
+  HardDrive,
+  Package,
+  Search,
+  Lock,
+  CheckCircle2
 } from 'lucide-react';
-import { TrustStatus, DeviceType, DeviceAssetInfo } from '../types/device';
+import { AuthInspectProtocol, TrustStatus, DeviceType, DeviceAssetInfo } from '../types/device';
 import { AssetEditPanel } from '../components/assets/AssetEditPanel';
 
 const DEVICE_TYPE_OPTIONS: { type: DeviceType; label: string }[] = [
@@ -44,6 +50,7 @@ export const DeviceDetails: React.FC = () => {
     pingDevice,
     wakeOnLan,
     scanDevicePorts,
+    inspectDeviceAuthenticated,
     updateDevice,
     mergeDevices
   } = useNetwork();
@@ -62,6 +69,19 @@ export const DeviceDetails: React.FC = () => {
   const [targetMergeId, setTargetMergeId] = useState('');
   const [isMergeSubmitting, setIsMergeSubmitting] = useState(false);
   const [copiedLocation, setCopiedLocation] = useState(false);
+
+  // Authenticated deep inventory drawer state (ephemeral credentials — never persisted)
+  const [isAuthInspectOpen, setIsAuthInspectOpen] = useState(false);
+  const [authProtocol, setAuthProtocol] = useState<AuthInspectProtocol>('auto');
+  const [authUsername, setAuthUsername] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authDomain, setAuthDomain] = useState('');
+  const [authPort, setAuthPort] = useState('');
+  const [authUseTls, setAuthUseTls] = useState(false);
+  const [authPrivateKeyPath, setAuthPrivateKeyPath] = useState('');
+  const [isAuthInspecting, setIsAuthInspecting] = useState(false);
+  const [authResultMessage, setAuthResultMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [softwareQuery, setSoftwareQuery] = useState('');
 
   if (!selectedDevice) {
     return (
@@ -82,7 +102,17 @@ export const DeviceDetails: React.FC = () => {
   const ssdpItems = evidence.filter(e => e.source === 'SSDP');
   const nbnsItems = evidence.filter(e => e.source === 'NBNS');
   const bannerItems = evidence.filter(
-    e => e.source === 'TLS' || e.source === 'HTTP' || e.source === 'SSH' || e.source === 'Banner' || e.source === 'SNMP' || e.source === 'Nmap'
+    e =>
+      e.source === 'TLS' ||
+      e.source === 'HTTP' ||
+      e.source === 'SSH' ||
+      e.source === 'Banner' ||
+      e.source === 'SNMP' ||
+      e.source === 'Nmap' ||
+      e.source === 'SMB' ||
+      e.source === 'WinRM' ||
+      e.source === 'ISAPI' ||
+      e.source === 'ONVIF'
   );
 
   const mdnsHost = mdnsItems.find(e => e.key === 'hostname')?.value;
@@ -191,6 +221,44 @@ export const DeviceDetails: React.FC = () => {
       await scanDevicePorts(selectedDevice.id);
     } finally {
       setIsScanningPorts(false);
+    }
+  };
+
+  const handleOpenAuthInspect = () => {
+    setAuthResultMessage(null);
+    if (!authUsername && (selectedDevice.type === 'Camera' || /hikvision/i.test(selectedDevice.vendor))) {
+      setAuthUsername('admin');
+    }
+    setIsAuthInspectOpen(prev => !prev);
+  };
+
+  const handleRunAuthInspect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsAuthInspecting(true);
+    setAuthResultMessage(null);
+    const parsedPort = authPort.trim() ? Number(authPort.trim()) : undefined;
+    try {
+      const res = await inspectDeviceAuthenticated(selectedDevice.id, {
+        protocol: authProtocol,
+        username: authUsername.trim() || undefined,
+        password: authPassword || undefined,
+        domain: authDomain.trim() || undefined,
+        port: parsedPort && Number.isFinite(parsedPort) ? parsedPort : undefined,
+        useTls: authUseTls,
+        privateKeyPath: authPrivateKeyPath.trim() || undefined,
+      });
+      setAuthPassword('');
+      setAuthResultMessage({
+        ok: true,
+        text: `${res.protocolUsed}: ${res.message}`,
+      });
+    } catch (err) {
+      setAuthResultMessage({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Authenticated inspection failed.',
+      });
+    } finally {
+      setIsAuthInspecting(false);
     }
   };
 
@@ -320,6 +388,20 @@ export const DeviceDetails: React.FC = () => {
                 <Terminal className="w-3.5 h-3.5" />
               )}
               <span>Inspect Hardware &amp; Ports</span>
+            </button>
+
+            <button
+              onClick={handleOpenAuthInspect}
+              disabled={selectedDevice.status === 'offline' && !selectedDevice.isLocalHost}
+              className={`px-3 py-1.5 rounded text-xs font-medium border flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
+                isAuthInspectOpen
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : 'bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+              }`}
+              title="Run a one-time read-only authenticated inspection using standard WinRM, SSH, ISAPI, or ONVIF to pull deep hardware, OS, storage, and installed software"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>Pull Deep Inventory (Auth)</span>
             </button>
 
             <button
@@ -507,6 +589,200 @@ export const DeviceDetails: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* Authenticated Deep Inventory Drawer (Ephemeral Credentials, EDR-Safe) */}
+        {isAuthInspectOpen && (
+          <form
+            onSubmit={handleRunAuthInspect}
+            className="mt-4 pt-4 border-t border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-3.5 rounded space-y-3"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900 dark:text-emerald-300">
+                  <Lock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Authenticated Hardware, OS &amp; Software Inventory</span>
+                </div>
+                <p className="text-[11px] text-neutral-600 dark:text-neutral-400 mt-0.5">
+                  Credentials are kept strictly in memory for this single read-only query and are never saved to disk or logged. Uses native WinRM/CIM, OpenSSH, Digest ISAPI, or ONVIF (no obfuscated scripts or SentinelOne triggers).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAuthInspectOpen(false)}
+                className="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400 block mb-1">
+                  Protocol
+                </label>
+                <select
+                  value={authProtocol}
+                  onChange={e => setAuthProtocol(e.target.value as AuthInspectProtocol)}
+                  className="w-full text-xs p-1.5 rounded bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
+                >
+                  <option value="auto">Auto-Detect ({selectedDevice.isLocalHost ? 'Local Host' : selectedDevice.type})</option>
+                  <option value="winrm">Windows (WinRM / Local CIM)</option>
+                  <option value="ssh">Linux / macOS (OpenSSH)</option>
+                  <option value="hikvision-isapi">Hikvision Camera / NVR (ISAPI)</option>
+                  <option value="onvif">IP Camera (ONVIF WS-Security)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400 block mb-1">
+                  Username {selectedDevice.isLocalHost && '(optional for localhost)'}
+                </label>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  value={authUsername}
+                  onChange={e => setAuthUsername(e.target.value)}
+                  placeholder={
+                    authProtocol === 'hikvision-isapi' || authProtocol === 'onvif'
+                      ? 'admin'
+                      : authProtocol === 'ssh'
+                      ? 'root or ubuntu'
+                      : 'Administrator'
+                  }
+                  className="w-full text-xs p-1.5 rounded bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400 block mb-1">
+                  Password {selectedDevice.isLocalHost && '(optional for localhost)'}
+                </label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={authPassword}
+                  onChange={e => setAuthPassword(e.target.value)}
+                  placeholder="Ephemeral session secret"
+                  className="w-full text-xs p-1.5 rounded bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400 block mb-1">
+                  Custom Port (optional)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={authPort}
+                  onChange={e => setAuthPort(e.target.value)}
+                  placeholder={
+                    authProtocol === 'ssh'
+                      ? '22'
+                      : authProtocol === 'hikvision-isapi'
+                      ? '80 / 443'
+                      : authProtocol === 'onvif'
+                      ? '80'
+                      : '5985 / 5986'
+                  }
+                  className="w-full text-xs p-1.5 rounded bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div>
+                <label className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400 block mb-1">
+                  Windows Domain (optional)
+                </label>
+                <input
+                  type="text"
+                  value={authDomain}
+                  onChange={e => setAuthDomain(e.target.value)}
+                  placeholder="CORP or WORKGROUP"
+                  className="w-full text-xs p-1.5 rounded bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400 block mb-1">
+                  SSH Key Path (optional)
+                </label>
+                <input
+                  type="text"
+                  value={authPrivateKeyPath}
+                  onChange={e => setAuthPrivateKeyPath(e.target.value)}
+                  placeholder="~/.ssh/id_ed25519"
+                  className="w-full text-xs p-1.5 rounded bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100 font-mono"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 py-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={authUseTls}
+                  onChange={e => setAuthUseTls(e.target.checked)}
+                  className="rounded border-neutral-300 dark:border-neutral-700"
+                />
+                <span>Use HTTPS / WinRM SSL (TLS)</span>
+              </label>
+            </div>
+
+            {authResultMessage && (
+              <div
+                className={`p-2.5 rounded text-xs font-mono flex items-center justify-between gap-2 ${
+                  authResultMessage.ok
+                    ? 'bg-emerald-900 text-emerald-100'
+                    : 'bg-red-950 text-red-200 border border-red-800'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  {authResultMessage.ok ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                  )}
+                  <span>{authResultMessage.text}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAuthResultMessage(null)}
+                  className="text-neutral-300 hover:text-white shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={isAuthInspecting}
+                className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold rounded flex items-center gap-1.5 transition-colors"
+              >
+                {isAuthInspecting ? (
+                  <>
+                    <RotateCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Collecting Inventory...</span>
+                  </>
+                ) : (
+                  <>
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Run Read-Only Inspection</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsAuthInspectOpen(false)}
+                className="px-3 py-1.5 text-xs text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded"
+              >
+                Close
+              </button>
+            </div>
+          </form>
+        )}
       </div>
 
       {/* Summary KPI Cards (Section 14) */}
@@ -673,6 +949,51 @@ export const DeviceDetails: React.FC = () => {
               </div>
             )}
 
+            {hw?.biosVersion && (
+              <div className="flex justify-between gap-4 py-1 border-b border-neutral-100 dark:border-neutral-800/60">
+                <span className="text-neutral-500 shrink-0">BIOS / Bootloader</span>
+                <span className="font-mono text-[11px] text-neutral-800 dark:text-neutral-200 text-right">
+                  {hw.biosVersion}
+                </span>
+              </div>
+            )}
+
+            {hw?.domainOrWorkgroup && (
+              <div className="flex justify-between gap-4 py-1 border-b border-neutral-100 dark:border-neutral-800/60">
+                <span className="text-neutral-500 shrink-0">Domain / Workgroup</span>
+                <span className="font-mono text-[11px] text-neutral-800 dark:text-neutral-200 text-right">
+                  {hw.domainOrWorkgroup}
+                </span>
+              </div>
+            )}
+
+            {hw?.uptime && (
+              <div className="flex justify-between gap-4 py-1 border-b border-neutral-100 dark:border-neutral-800/60">
+                <span className="text-neutral-500 shrink-0">System Uptime</span>
+                <span className="font-mono text-[11px] text-neutral-800 dark:text-neutral-200 text-right">
+                  {hw.uptime}
+                </span>
+              </div>
+            )}
+
+            {hw?.storageTotalGb !== undefined && (
+              <div className="flex justify-between gap-4 py-1 border-b border-neutral-100 dark:border-neutral-800/60">
+                <span className="text-neutral-500 shrink-0">Total Storage</span>
+                <span className="font-mono text-[11px] text-neutral-800 dark:text-neutral-200 text-right">
+                  {hw.storageTotalGb} GB
+                </span>
+              </div>
+            )}
+
+            {hw?.authMethod && (
+              <div className="flex justify-between gap-4 py-1 border-b border-neutral-100 dark:border-neutral-800/60">
+                <span className="text-neutral-500 shrink-0">Authenticated Source</span>
+                <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400 text-right">
+                  {hw.authMethod}
+                </span>
+              </div>
+            )}
+
             {selectedDevice.notes && (
               <div className="flex justify-between gap-4 py-1">
                 <span className="text-neutral-500 shrink-0">Notes</span>
@@ -754,6 +1075,152 @@ export const DeviceDetails: React.FC = () => {
         </div>
       </div>
 
+      {/* Storage Volumes & Installed Software (Authenticated Deep Inventory) */}
+      {(Boolean(hw?.storageVolumes && hw.storageVolumes.length > 0) || Boolean(selectedDevice.installedSoftware)) && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {hw?.storageVolumes && hw.storageVolumes.length > 0 && (
+            <div className="nw-surface border p-4 space-y-2.5 transition-colors">
+              <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-900 dark:text-neutral-100">
+                  <HardDrive className="w-3.5 h-3.5 text-neutral-500" />
+                  <span>Storage Volumes</span>
+                </div>
+                <span className="text-[10px] font-mono text-neutral-400">
+                  {hw.storageVolumes.length} {hw.storageVolumes.length === 1 ? 'volume' : 'volumes'}
+                </span>
+              </div>
+
+              <div className="space-y-2.5 pt-1">
+                {hw.storageVolumes.map((vol, idx) => {
+                  const total = vol.totalGb ?? 0;
+                  const free = vol.freeGb ?? 0;
+                  const used = total > 0 && vol.freeGb !== undefined ? Math.max(0, total - free) : undefined;
+                  const usedPct = total > 0 && used !== undefined ? Math.min(100, Math.round((used / total) * 100)) : undefined;
+                  return (
+                    <div
+                      key={`${vol.name}-${idx}`}
+                      className="p-2.5 rounded bg-neutral-50 dark:bg-neutral-800/40 border border-neutral-100 dark:border-neutral-800 space-y-1.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-neutral-900 dark:text-neutral-100 truncate">
+                          {vol.name}
+                        </span>
+                        {vol.status && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-neutral-200/70 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-200 shrink-0">
+                            {vol.status}
+                          </span>
+                        )}
+                      </div>
+                      {total > 0 && (
+                        <>
+                          <div className="flex justify-between text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
+                            <span>
+                              {used !== undefined ? `${used.toFixed(1)} GB used` : `${total} GB total`}
+                            </span>
+                            <span>
+                              {vol.freeGb !== undefined ? `${vol.freeGb} GB free / ${total} GB` : `${total} GB`}
+                            </span>
+                          </div>
+                          {usedPct !== undefined && (
+                            <div className="w-full h-1.5 rounded-full bg-neutral-200 dark:bg-neutral-700 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  usedPct > 90
+                                    ? 'bg-red-500'
+                                    : usedPct > 75
+                                    ? 'bg-amber-500'
+                                    : 'bg-emerald-500'
+                                }`}
+                                style={{ width: `${usedPct}%` }}
+                              />
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {selectedDevice.installedSoftware && (
+            <div
+              className={`nw-surface border p-4 space-y-3 transition-colors ${
+                hw?.storageVolumes && hw.storageVolumes.length > 0 ? 'lg:col-span-2' : 'lg:col-span-3'
+              }`}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-100 dark:border-neutral-800 pb-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-neutral-900 dark:text-neutral-100">
+                  <Package className="w-3.5 h-3.5 text-neutral-500" />
+                  <span>Installed Software &amp; Capabilities</span>
+                  <span className="ml-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
+                    {selectedDevice.installedSoftware.length}
+                  </span>
+                </div>
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={softwareQuery}
+                    onChange={e => setSoftwareQuery(e.target.value)}
+                    placeholder="Filter packages, version, vendor..."
+                    className="w-full pl-8 pr-2.5 py-1 text-xs rounded bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-neutral-900 dark:text-neutral-100"
+                  />
+                </div>
+              </div>
+
+              {selectedDevice.installedSoftware.length === 0 ? (
+                <p className="text-xs text-neutral-400 italic py-4 text-center">
+                  No installed software entries were returned for this device.
+                </p>
+              ) : (
+                <div className="max-h-80 overflow-y-auto overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 bg-white dark:bg-neutral-900">
+                      <tr className="text-neutral-400 font-semibold uppercase text-[10px] border-b border-neutral-100 dark:border-neutral-800">
+                        <th className="pb-1.5 pr-3">Name</th>
+                        <th className="pb-1.5 pr-3">Version</th>
+                        <th className="pb-1.5 pr-3">Publisher / Type</th>
+                        <th className="pb-1.5 text-right">Install Date</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                      {selectedDevice.installedSoftware
+                        .filter(sw => {
+                          const q = softwareQuery.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            sw.name.toLowerCase().includes(q) ||
+                            (sw.version || '').toLowerCase().includes(q) ||
+                            (sw.publisher || '').toLowerCase().includes(q)
+                          );
+                        })
+                        .map((sw, idx) => (
+                          <tr key={`${sw.name}-${idx}`} className="hover:bg-neutral-50 dark:hover:bg-neutral-800/50">
+                            <td className="py-1.5 pr-3 font-medium text-neutral-900 dark:text-neutral-100">
+                              {sw.name}
+                            </td>
+                            <td className="py-1.5 pr-3 font-mono text-[11px] text-neutral-600 dark:text-neutral-300">
+                              {sw.version || '—'}
+                            </td>
+                            <td className="py-1.5 pr-3 text-neutral-600 dark:text-neutral-400">
+                              {sw.publisher || '—'}
+                            </td>
+                            <td className="py-1.5 text-right font-mono text-[11px] text-neutral-400">
+                              {sw.installDate || '—'}
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Modular IT Asset Management Panel */}
       <AssetEditPanel
         device={selectedDevice}
@@ -772,7 +1239,7 @@ export const DeviceDetails: React.FC = () => {
           </div>
           {/* Protocol Badges Summary */}
           <div className="flex items-center gap-1.5 flex-wrap">
-            {['ARP', 'ICMP', 'NBNS', 'mDNS', 'SSDP', 'HTTP', 'TLS', 'SSH', 'SNMP', 'Nmap'].map(proto => {
+            {['ARP', 'ICMP', 'NBNS', 'mDNS', 'SSDP', 'HTTP', 'TLS', 'SSH', 'SNMP', 'SMB', 'WinRM', 'ISAPI', 'ONVIF', 'Nmap'].map(proto => {
               const hasProto = proto === 'ARP' || proto === 'ICMP'
                 ? !selectedDevice.isRouted || proto === 'ICMP'
                 : evidence.some(e => e.source === proto);

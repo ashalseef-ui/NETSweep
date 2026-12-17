@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import type {
+  AuthInspectRequest,
+  AuthInspectResult,
   DeviceEvent,
   DeviceService,
   DeviceType,
@@ -43,6 +45,7 @@ import { detectNmapCapability, runNmapWorkerScan, type NmapHostResult } from './
 import { inspectLocalHardware, synthesizeHardwareDetails } from './hardware.ts';
 import { probeCameraDeviceDetails } from './camera.ts';
 import { inspectSmbFingerprint } from './smb.ts';
+import { runAuthenticatedInspection } from './authInspect.ts';
 
 /** Easy-to-adjust concurrency limits & EDR-safe scan profiles */
 export const SWEEP_WORKER_CONCURRENCY = 64;
@@ -1204,6 +1207,52 @@ export class NetworkEngine {
       hwSynth.vendor
     );
     return bannerRes.services;
+  }
+
+  public async inspectDeviceAuthenticated(
+    id: string,
+    req: AuthInspectRequest
+  ): Promise<AuthInspectResult> {
+    const dev = this.store.getDevice(id);
+    if (!dev) {
+      throw new Error(`Device ${id} not found`);
+    }
+    if (dev.status === 'offline' && !dev.isLocalHost) {
+      throw new Error(`Device ${dev.ip} is offline and cannot be reached for authenticated inspection.`);
+    }
+
+    const payload = await runAuthenticatedInspection(dev, req);
+    const updated = this.store.applyAuthenticatedInspection(id, {
+      protocolUsed: payload.protocolUsed,
+      os: payload.os,
+      vendor: payload.vendor,
+      hardware: payload.hardware,
+      installedSoftware: payload.installedSoftware,
+      evidence: payload.evidence,
+    });
+    if (!updated) {
+      throw new Error(`Device ${id} not found`);
+    }
+
+    this.store.addEvent({
+      id: `evt-auth-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      type: 'service_change',
+      title: 'Authenticated hardware & software inventory collected',
+      deviceName: updated.customAlias || updated.name,
+      deviceId: updated.id,
+      ip: updated.ip,
+      mac: updated.mac,
+      details: `${payload.protocolUsed} · ${payload.installedSoftware.length} software/capability entries`,
+    });
+
+    return {
+      success: true,
+      protocolUsed: payload.protocolUsed,
+      message: payload.message,
+      device: updated,
+      softwareCount: payload.installedSoftware.length,
+    };
   }
 
   public getHistory(id: string): DeviceEvent[] {

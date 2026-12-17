@@ -7,7 +7,7 @@ import { DATA_DIR, LedgerStore } from './server/store.ts';
 import { NetworkEngine } from './server/engine.ts';
 import { openFolderInOS } from './server/netenv.ts';
 import { devicesToCsv } from './server/assets.ts';
-import type { DevicePatch, Settings } from './server/types.ts';
+import type { AuthInspectRequest, DevicePatch, Settings } from './server/types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = 3000;
@@ -76,6 +76,35 @@ async function bootstrap() {
       res.json(svcs);
     } catch (err) {
       res.status(404).json({ error: { code: 'not_found', message: err instanceof Error ? err.message : 'Device not found' } });
+    }
+  });
+
+  app.post('/v1/devices/:id/inspect-authenticated', async (req, res) => {
+    const device = store.getDevice(req.params.id);
+    if (!device) {
+      return res.status(404).json({ error: { code: 'not_found', message: 'Device not found' } });
+    }
+    const body = (req.body || {}) as Partial<AuthInspectRequest>;
+    const validProtocols = new Set(['auto', 'winrm', 'ssh', 'hikvision-isapi', 'onvif']);
+    const protocol = body.protocol && validProtocols.has(body.protocol) ? body.protocol : 'auto';
+    try {
+      const result = await engine.inspectDeviceAuthenticated(req.params.id, {
+        protocol,
+        username: typeof body.username === 'string' ? body.username : undefined,
+        password: typeof body.password === 'string' ? body.password : undefined,
+        domain: typeof body.domain === 'string' ? body.domain : undefined,
+        port: typeof body.port === 'number' && Number.isFinite(body.port) ? body.port : undefined,
+        useTls: typeof body.useTls === 'boolean' ? body.useTls : undefined,
+        privateKeyPath: typeof body.privateKeyPath === 'string' ? body.privateKeyPath : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: {
+          code: 'auth_inspect_failed',
+          message: err instanceof Error ? err.message : 'Authenticated inspection failed',
+        },
+      });
     }
   });
 

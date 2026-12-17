@@ -46,7 +46,11 @@ export type DiscoverySource =
   | 'SNMP'
   | 'LLDP'
   | 'CDP'
-  | 'Nmap';
+  | 'Nmap'
+  | 'SMB'
+  | 'WinRM'
+  | 'ISAPI'
+  | 'ONVIF';
 
 export interface DiscoveryEvidence {
   id?: number;
@@ -76,16 +80,38 @@ export interface DeviceAssetInfo {
   vlanId?: string;
 }
 
+export interface InstalledSoftwareItem {
+  name: string;
+  version?: string;
+  publisher?: string;
+  installDate?: string;
+}
+
+export interface StorageVolumeInfo {
+  name: string;
+  totalGb?: number;
+  freeGb?: number;
+  status?: string;
+}
+
 export interface HardwareDetails {
   make?: string;
   model?: string;
   modelNumber?: string;
   serialNumber?: string;
   firmware?: string;
+  biosVersion?: string;
   cpu?: string;
   memoryGb?: number;
   architecture?: string;
   board?: string;
+  uptime?: string;
+  osBuild?: string;
+  domainOrWorkgroup?: string;
+  storageTotalGb?: number;
+  storageVolumes?: StorageVolumeInfo[];
+  authMethod?: string;
+  lastAuthenticatedScanAt?: string;
   detectedVia?: string[];
 }
 
@@ -118,6 +144,27 @@ export interface Device {
   hardware?: HardwareDetails;
   asset?: DeviceAssetInfo;
   services?: DeviceService[];
+  installedSoftware?: InstalledSoftwareItem[];
   history?: DeviceEvent[];
   evidence?: DiscoveryEvidence[];
+}
+
+export type AuthInspectProtocol = 'auto' | 'winrm' | 'ssh' | 'hikvision-isapi' | 'onvif';
+
+export interface AuthInspectRequest {
+  protocol: AuthInspectProtocol;
+  username?: string;
+  password?: string;
+  domain?: string;
+  port?: number;
+  useTls?: boolean;
+  privateKeyPath?: string;
+}
+
+export interface AuthInspectResult {
+  success: boolean;
+  protocolUsed: string;
+  message: string;
+  device: Device;
+  softwareCount: number;
 }
